@@ -1,4 +1,6 @@
 name: Release
+# No pull_request trigger: fork PRs never run this workflow. Only a pushed v1.* tag
+# reaches the publish job, the only job that reads DEV_RELEASE_SIGNING_SEED.
 on:
   workflow_dispatch:
   push:
@@ -83,7 +85,7 @@ jobs:
           retention-days: 7
   publish:
     needs: native
-    if: startsWith(github.ref, 'refs/tags/v1.')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v1.')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -99,7 +101,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(gh repo view "$GITHUB_REPOSITORY" --json id,visibility -q '.id + "/" + .visibility')" = R_kgDOWaFaAw/PRIVATE
+          test "$(gh repo view "$GITHUB_REPOSITORY" --json id -q .id)" = R_kgDOWaFaAw
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
           test "$GITHUB_REF_NAME" = "v$version"
           python3 -m venv .release-venv
@@ -108,7 +110,7 @@ jobs:
         env:
           DEV_RELEASE_SIGNING_SEED: ${{ secrets.DEV_RELEASE_SIGNING_SEED }}
         run: .release-venv/bin/python scripts/release.py "${GITHUB_REF_NAME#v}" artifacts dist
-      - name: Create private release
+      - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -117,7 +119,7 @@ jobs:
           echo >> "$notes"
           echo "## 네이티브 검증" >> "$notes"
           echo >> "$notes"
-          echo "Windows x64, macOS Apple Silicon 및 Intel의 회귀 테스트·설치·0.9→1.0 업데이트 스모크를 통과했습니다." >> "$notes"
+          echo "Windows x64, macOS Apple Silicon 및 Intel의 회귀 테스트·서명 검증 설치·0.9→${GITHUB_REF_NAME#v} 업데이트 스모크를 통과했습니다." >> "$notes"
           echo "커밋 ${GITHUB_SHA} · [GitHub Actions 검증 기록](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})" >> "$notes"
-          echo "설치 전 SHA256SUMS.sig와 SHA256SUMS를 확인하세요. 절차는 release/INSTALL.md에 있습니다." >> "$notes"
+          echo "한 줄 설치와 수동 검증 절차는 release/INSTALL.md에 있습니다." >> "$notes"
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "dev-cli $GITHUB_REF_NAME" --notes-file "$notes"

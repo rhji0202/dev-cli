@@ -1,10 +1,22 @@
-# dev-cli 1.0.0
+# dev-cli 1.1.0
 
 Windows와 macOS에서 Git 저장소와 VS Code 작업 공간을 이름으로 엽니다. 기존 PC에서 목록과 복제 주소를 준비하고 새 PC에서 누락된 저장소를 복원할 수 있습니다. 패키지 이름은 `dev-cli`, 실행 명령은 `dev`입니다.
 
-## 정식 패키지와 업데이트
+## 설치
 
-비공개 Releases에서 운영체제에 맞는 ZIP을 받아 설치하세요. 설치 폴더와 설정 폴더는 독립적이며 기존 카탈로그를 계속 사용합니다. 설치, 서명 확인, 자동 업데이트와 이전 버전 복구 명령은 [설치 안내](release/INSTALL.md)에 있습니다. [변경 기록](CHANGELOG.md)에는 성능 측정 조건과 버전별 변경점이 있습니다.
+**Windows · PowerShell**
+
+```powershell
+irm https://raw.githubusercontent.com/rhji0202/dev-cli/main/install.ps1 | iex
+```
+
+**macOS · 터미널**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rhji0202/dev-cli/main/install.sh | sh
+```
+
+GitHub 계정이나 `gh` 없이 공개 Releases의 최신 정식 버전을 받아 서명을 검증한 뒤 사용자 폴더(Windows `%LOCALAPPDATA%\dev-cli`, macOS `~/dev-cli`)에 설치하고 사용자 PATH에 추가합니다. 관리자 권한은 필요 없습니다. 이미 설치돼 있으면 덮어쓰지 않고 `dev update apply`를 실행합니다. 설치 폴더와 설정 폴더는 독립적이며 기존 카탈로그를 계속 사용합니다. 자동 업데이트는 켜진 상태로 설치되며 `dev update auto off`로 끌 수 있습니다. 수동 설치, 서명 검증 순서, 업데이트와 이전 버전 복구 명령은 [설치 안내](release/INSTALL.md)에 있습니다. [변경 기록](CHANGELOG.md)에는 성능 측정 조건과 버전별 변경점이 있습니다.
 
 ## 소스 빌드와 첫 실행
 

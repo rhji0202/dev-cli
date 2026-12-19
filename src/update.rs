@@ -11,7 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const REPO: &str = "github.com/rhji0202/dev-cli";
+const RELEASES: &str = "https://github.com/rhji0202/dev-cli/releases";
 const KEY: &str = include_str!("../release/public-key.hex");
 const MAX: usize = 64 << 20;
 const STATE: &str = "installation.json";
@@ -149,17 +149,12 @@ impl Source {
     fn bytes(&self, tag: Option<&str>, file: &str, limit: usize) -> Result<Vec<u8>> {
         match self {
             Self::Local { directory, .. } => read(&directory.join(file), limit),
-            Self::Github => gh(
+            Self::Github => curl(
                 &[
-                    "release",
-                    "download",
-                    tag.context("태그 누락")?,
-                    "-R",
-                    REPO,
-                    "-p",
-                    file,
-                    "-O",
-                    "-",
+                    "-L",
+                    "--max-filesize",
+                    &limit.to_string(),
+                    &format!("{RELEASES}/download/{}/{file}", tag.context("태그 누락")?),
                 ],
                 limit,
             ),
@@ -169,13 +164,14 @@ impl Source {
         if matches!(self, Self::Local { .. }) {
             return Ok(None);
         }
-        let bytes = gh(
-            &[
-                "release", "view", "-R", REPO, "--json", "tagName", "--jq", ".tagName",
-            ],
-            128,
-        )?;
-        let tag = std::str::from_utf8(&bytes)?.trim();
+        // The latest release page redirects to the tag; drafts and prereleases are excluded.
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let latest = format!("{RELEASES}/latest");
+        let bytes = curl(&["-o", null, "-w", "%{redirect_url}", &latest], 512)?;
+        let tag = std::str::from_utf8(&bytes)?
+            .trim()
+            .strip_prefix(&format!("{RELEASES}/tag/"))
+            .context("릴리스 태그 오류")?;
         let v = Version::parse(tag.strip_prefix('v').context("릴리스 태그 오류")?)?;
         ensure!(
             v.pre.is_empty() && v.build.is_empty(),
@@ -187,16 +183,7 @@ impl Source {
         let name = format!("manifest-{}.json", target()?);
         let bytes = self.bytes(tag, &name, 4096)?;
         let sig = self.bytes(tag, &format!("{name}.sig"), 256)?;
-        let key = VerifyingKey::from_bytes(
-            &hex::decode(self.key())?
-                .try_into()
-                .map_err(|_| anyhow::anyhow!("공개 키 길이 오류"))?,
-        )?;
-        key.verify_strict(
-            &bytes,
-            &Signature::from_slice(&hex::decode(std::str::from_utf8(&sig)?.trim())?)?,
-        )
-        .context("릴리스 서명 오류")?;
+        verify(self.key(), &bytes, &sig).context("릴리스 서명 오류")?;
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
         manifest.validate()?;
         ensure!(
@@ -231,28 +218,61 @@ impl Source {
         health(root, m)
     }
 }
-fn gh(args: &[&str], limit: usize) -> Result<Vec<u8>> {
-    let path = std::env::var_os("PATH").context("gh PATH 누락")?;
-    let tool = std::env::split_paths(&path)
-        .filter(|d| d.is_absolute())
-        .map(|d| d.join(if cfg!(windows) { "gh.exe" } else { "gh" }))
-        .find(|p| p.is_file())
-        .context("GitHub CLI가 필요합니다")?;
+fn verify(key: &str, data: &[u8], sig: &[u8]) -> Result<()> {
+    let key = VerifyingKey::from_bytes(
+        &hex::decode(key)?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("공개 키 길이 오류"))?,
+    )?;
+    key.verify_strict(
+        data,
+        &Signature::from_slice(&hex::decode(std::str::from_utf8(sig)?.trim())?)?,
+    )?;
+    Ok(())
+}
+/// Public release assets over HTTPS with the operating system's curl, ignoring curlrc.
+fn curl(args: &[&str], limit: usize) -> Result<Vec<u8>> {
+    let tool = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("SystemRoot").context("SystemRoot 누락")?)
+            .join(r"System32\curl.exe")
+    } else {
+        PathBuf::from("/usr/bin/curl")
+    };
     let mut cmd = Command::new(&tool);
-    cmd.args(args)
-        .current_dir(tool.parent().unwrap())
-        .env("GH_HOST", "github.com")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env_remove("GH_DEBUG");
-    let out = crate::process::capture_streams(&mut cmd, Duration::from_secs(90), limit + 1, 0)
-        .map_err(anyhow::Error::msg)?;
+    cmd.args([
+        "-q",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--tlsv1.2",
+    ])
+    .args(["-fsS", "--max-time", "90"])
+    .args(args);
+    let out = crate::process::capture_streams(&mut cmd, Duration::from_secs(95), limit + 1, 0)
+        .map_err(|e| anyhow::anyhow!("curl 실행 실패: {e}"))?;
     ensure!(
         out.status.success(),
-        "비공개 GitHub 릴리스 접근 실패. 연결 및 gh auth status를 확인하세요"
+        "GitHub 릴리스 다운로드 실패. 네트워크 연결을 확인하세요"
     );
     ensure!(out.stdout.len() <= limit, "응답 크기 초과");
     Ok(out.stdout)
+}
+/// Checks the signed SHA256SUMS in `dir` and this installer's own release ZIP listed in it.
+pub fn verify_release(dir: &Path, source: &Source) -> Result<()> {
+    let sums = read(&dir.join("SHA256SUMS"), 65536)?;
+    let sig = read(&dir.join("SHA256SUMS.sig"), 256)?;
+    verify(source.key(), &sums, &sig).context("SHA256SUMS 서명 오류")?;
+    let name = format!("dev-cli-{}-{}.zip", env!("CARGO_PKG_VERSION"), target()?);
+    let expected = std::str::from_utf8(&sums)?
+        .lines()
+        .find_map(|l| l.strip_suffix(name.as_str())?.strip_suffix("  "))
+        .with_context(|| format!("SHA256SUMS에 {name}이 없습니다"))?;
+    ensure!(
+        hex::encode(Sha256::digest(read(&dir.join(&name), MAX)?)) == expected,
+        "{name} SHA-256 불일치"
+    );
+    Ok(())
 }
 fn health(root: &Path, m: &Manifest) -> Result<()> {
     let mut cmd = Command::new(m.path(root)?);
@@ -315,8 +335,8 @@ pub fn install(prefix: &Path, package: &Path, source: Source) -> Result<()> {
         source,
         active: m,
         previous: None,
-        auto: false,
-        last_attempt: 0,
+        auto: true,
+        last_attempt: now(),
     }
     .save(stage.path())?;
     ensure!(!prefix.try_exists()?, "설치 폴더가 이미 존재합니다");
@@ -404,4 +424,57 @@ pub fn standalone(action: Option<Action>) -> Result<()> {
         manifest.version
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn release_checksums_require_signature_and_matching_zip() {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let source = Source::Local {
+            directory: PathBuf::new(),
+            public_key: hex::encode(key.verifying_key().as_bytes()),
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let zip = format!(
+            "dev-cli-{}-{}.zip",
+            env!("CARGO_PKG_VERSION"),
+            target().unwrap()
+        );
+        fs::write(dir.join(&zip), b"package").unwrap();
+        let sums = format!(
+            "{}  other.zip\n{}  {zip}\n",
+            "0".repeat(64),
+            hex::encode(Sha256::digest(b"package"))
+        );
+        let sign = |data: &str| {
+            fs::write(dir.join("SHA256SUMS"), data).unwrap();
+            let sig = key.sign(data.as_bytes()).to_bytes();
+            fs::write(dir.join("SHA256SUMS.sig"), hex::encode(sig)).unwrap();
+        };
+        sign(&sums);
+        verify_release(&dir, &source).unwrap();
+
+        fs::write(dir.join(&zip), b"tampered").unwrap();
+        assert!(verify_release(&dir, &source).is_err());
+        fs::write(dir.join(&zip), b"package").unwrap();
+
+        fs::write(dir.join("SHA256SUMS"), sums.replace("other", "extra")).unwrap();
+        assert!(verify_release(&dir, &source).is_err());
+
+        sign(&sums.replace(&zip, "renamed.zip"));
+        assert!(verify_release(&dir, &source).is_err());
+
+        sign(&sums);
+        let other = Source::Local {
+            directory: PathBuf::new(),
+            public_key: hex::encode(SigningKey::from_bytes(&[8; 32]).verifying_key().as_bytes()),
+        };
+        assert!(verify_release(&dir, &other).is_err());
+        assert!(verify_release(&dir, &Source::Github).is_err());
+    }
 }

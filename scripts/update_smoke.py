@@ -20,6 +20,7 @@ def check(binary, *args, success=True, env=None):
 
 def smoke(target, old, new, installer, keep):
     ext = suffix(target)
+    current = check(new, "--version").removeprefix("dev ")
     key = Ed25519PrivateKey.generate()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
@@ -40,13 +41,13 @@ def smoke(target, old, new, installer, keep):
             z.extractall(unpack)
         setup = unpack / ("dev-install"+ext)
         setup.chmod(0o700)
-        feed(feed_dir, target, "1.0.0", new, key)
+        feed(feed_dir, target, current, new, key)
         prefix = root / "install"
         check(setup, prefix, "--local-source", feed_dir, "--public-key", key.public_key().public_bytes_raw().hex(), env=env)
         app = prefix / ("dev"+ext)
         run = lambda *a, **kw: check(app, *a, env=env, **kw)
         assert run("--version") == "dev 0.9.0"
-        assert "1.0.0" in run("update")
+        assert current in run("update")
         pointer = prefix / "installation.json"
         baseline = pointer.read_bytes()
         manifest = feed_dir / f"manifest-{target}.json"
@@ -78,7 +79,7 @@ def smoke(target, old, new, installer, keep):
         payload.write_bytes(invalid)
         signed(size=len(invalid),sha256=hashlib.sha256(invalid).hexdigest())
         reject()
-        signed(version="1.1.0")
+        signed(version="9.9.9")
         reject()  # signed executable reports the wrong version
         for version in ("0.8.0","0.9.0"):
             signed(version=version)
@@ -96,7 +97,7 @@ def smoke(target, old, new, installer, keep):
             for p in procs:
                 p.communicate(timeout=35)
             assert any(p.returncode==0 for p in procs)
-            assert run("--version") == "dev 1.0.0" and live.poll() is None
+            assert run("--version") == f"dev {current}" and live.poll() is None
         finally:
             live.communicate(b"fixture\n",timeout=15)
         assert live.returncode==0
@@ -108,27 +109,44 @@ def smoke(target, old, new, installer, keep):
         run("list")
         deadline=time.monotonic()+30
         while time.monotonic()<deadline:
-            if json.loads(pointer.read_bytes())["active"]["version"]=="1.0.0":
+            if json.loads(pointer.read_bytes())["active"]["version"]==current:
                 break
             time.sleep(.1)
-        assert run("--version")=="dev 1.0.0"
+        assert run("--version")==f"dev {current}"
         run("update","auto","off")
         for name in ("projects.toml","local.toml"):
             assert (config/name).read_bytes()==saved[name]
         assert run("env","list","widget")=="widget: 환경 변수 1개\nTOKEN=********"
-        # Recreate the 1.0 installer ZIP and test its initial installation.
-        stable = package(out,target,"1.0.0",new,installer,key)
+        # Recreate the current installer ZIP and test its initial installation.
+        stable = package(out,target,current,new,installer,key)
         with zipfile.ZipFile(stable) as z:
             z.extractall(unpack)
         setup.chmod(0o700)
         second=root/"fresh"
         check(setup,second,"--local-source",feed_dir,"--public-key",key.public_key().public_bytes_raw().hex(),env=env)
-        assert check(second/("dev"+ext),"--version",env=env)=="dev 1.0.0"
+        assert check(second/("dev"+ext),"--version",env=env)==f"dev {current}"
+        # The installer refuses a release folder whose SHA256SUMS signature or ZIP checksum fails.
+        public = key.public_key().public_bytes_raw().hex()
+        sums = out/"SHA256SUMS"
+        sums.write_bytes(f"{hashlib.sha256(stable.read_bytes()).hexdigest()}  {stable.name}\n".encode())
+        verified = root/"verified"
+        def install_release(success):
+            check(setup,verified,"--release",out,"--local-source",feed_dir,"--public-key",public,env=env,success=success)
+            assert verified.exists()==success
+        (out/"SHA256SUMS.sig").write_text("00"*64)
+        install_release(False)
+        (out/"SHA256SUMS.sig").write_text(key.sign(sums.read_bytes()).hex())
+        stable.write_bytes(stable.read_bytes()+b"\0")
+        install_release(False)
+        stable.write_bytes(stable.read_bytes()[:-1])
+        install_release(True)
+        state = json.loads((verified/"installation.json").read_bytes())
+        assert state["auto"] and state["last_attempt"]>0
         if keep:
             keep.mkdir(exist_ok=True,parents=True)
             (keep/stable.name).write_bytes(stable.read_bytes())
             (keep/"test-public-key.hex").write_text(key.public_key().public_bytes_raw().hex())
-        print(f"{target}: package, install, 0.9 -> 1.0, auto, rollback and rejection cases passed")
+        print(f"{target}: package, verified install, 0.9 -> {current}, auto, rollback and rejection cases passed")
 
 
 if __name__=="__main__":
