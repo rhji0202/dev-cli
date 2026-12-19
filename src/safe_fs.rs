@@ -174,13 +174,14 @@ pub fn create_file(path: &Path, text: &str) -> Result<()> {
 }
 
 pub fn config(dir: &Path) -> Result<()> {
+    directory(dir, false)?;
     for name in [
         "projects.toml",
         "local.toml",
         ".dev-cli.lock",
         ".dev-cli-transaction.json",
     ] {
-        if inspect(&dir.join(name))?.is_some_and(|m| !m.is_file()) {
+        if metadata(&dir.join(name))?.is_some_and(|m| !m.is_file()) {
             return Err(Error::run("일반 설정 파일이 필요합니다."));
         }
     }
@@ -235,27 +236,6 @@ pub fn outside_repo(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
 pub fn move_new(src: &Path, dst: &Path) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
-    let wide = |p: &Path| {
-        p.as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect::<Vec<_>>()
-    };
-    let from = wide(src);
-    let to = wide(dst);
-    // Both buffers are NUL terminated and live through the call. MoveFileW
-    // fails if the destination exists, including an empty directory.
-    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
-        return Err(error(std::io::Error::last_os_error()));
-    }
-    Ok(())
-}
-#[cfg(unix)]
-pub fn move_new(src: &Path, dst: &Path) -> Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(CWD, src, CWD, dst, RenameFlags::NOREPLACE).map_err(|e| error(e.into()))
+    dev_cli::move_new(src, dst).map_err(error)
 }

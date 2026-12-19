@@ -320,7 +320,7 @@ pub fn install(prefix: &Path, package: &Path, source: Source) -> Result<()> {
     }
     .save(stage.path())?;
     ensure!(!prefix.try_exists()?, "설치 폴더가 이미 존재합니다");
-    fs::rename(stage.path(), prefix)?;
+    crate::move_new(stage.path(), prefix)?;
     flush_dir(parent)
 }
 #[derive(clap::Subcommand)]

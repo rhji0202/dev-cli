@@ -79,6 +79,13 @@ fn local_environment_and_dashboard() {
             .contains(secret)
     );
     set_variable(&f, "TA", "API_TOKEN", secret);
+    #[cfg(windows)]
+    {
+        let output = Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",
+            "$acl=Get-Acl -LiteralPath $env:DEV_ACL_TEST; if (!$acl.AreAccessRulesProtected -or $acl.Access.Count -ne 2) {exit 1}; $sids=$acl.Access | ForEach-Object {$_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value}; if ('S-1-3-4' -notin $sids -or 'S-1-5-18' -notin $sids) {exit 1}"])
+            .env("DEV_ACL_TEST", f.config.join("env.toml")).output().unwrap();
+        assert!(output.status.success(), "환경 파일의 보호 ACL 확인 실패");
+    }
     assert!(
         f.run(&["env", "list", "test-app"], true)
             .contains("API_TOKEN=********")

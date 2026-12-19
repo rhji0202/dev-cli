@@ -46,6 +46,10 @@ jobs:
           if os.name == "nt":
               args += ["-Clink-arg=/Brepro", "-Clink-arg=/PDBALTPATH:dev.pdb"]
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf8") as f:
+              if os.name == "nt":
+                  temp = Path(os.environ["RUNNER_TEMP"]).resolve() / "dev-cli-tests"
+                  temp.mkdir(exist_ok=True)
+                  f.write(f"TEMP={temp}\nTMP={temp}\n")
               f.write("CARGO_ENCODED_RUSTFLAGS=" + chr(31).join(args) + "\n")
           PY
           rustup toolchain install 1.98.1 --profile minimal --component clippy,rustfmt

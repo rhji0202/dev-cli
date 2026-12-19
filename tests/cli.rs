@@ -612,6 +612,33 @@ fn interrupted_mutation_readonly_failure_and_concurrent_writers() {
 }
 
 #[test]
+fn linked_config_parent_cannot_read_or_modify_private_files() {
+    let f = Fixture::new();
+    let link = f._temp.path().join("linked-config");
+    dir_link(&link, &f.config);
+    fs::write(
+        f.config.join("env.toml"),
+        "[widget]\nVALUE='private-fixture'\n",
+    )
+    .unwrap();
+    for args in [
+        &["list"][..],
+        &["env", "list", "widget"],
+        &["recover", "--apply"],
+    ] {
+        let output = f
+            .cmd()
+            .env("DEV_CONFIG_DIR", &link)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-fixture"));
+    }
+    assert!(!f.config.join(".dev-cli.lock").exists());
+}
+
+#[test]
 fn recover_verified_backup_keeps_valid_file_and_damaged_original() {
     let f = Fixture::new();
     f.run(&["backup", "create", "--apply"], 0);
