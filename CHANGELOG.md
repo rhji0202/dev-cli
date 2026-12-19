@@ -1,5 +1,13 @@
 # 변경 기록
 
+## 1.1.0
+
+- 공개 저장소 기준으로 배포합니다. `irm …/install.ps1 | iex`(Windows)와 `curl -fsSL …/install.sh | sh`(macOS) 한 줄로 GitHub 계정이나 `gh` 없이 설치합니다. 스크립트는 사용자 폴더에 설치하고 사용자 PATH에 한 번만 추가합니다. 기존 설치는 덮어쓰지 않고 `dev update apply`를 실행합니다.
+- `dev-install --release <폴더>`가 내장 Ed25519 공개 키로 `SHA256SUMS.sig`와 ZIP 체크섬을 검증한 뒤에만 설치합니다. 설치 검증에 Python이 필요하지 않습니다.
+- 새로 설치하면 자동 업데이트가 켜져 있습니다(`dev update auto off`로 끄기). 첫 자동 확인은 설치 24시간 뒤이며 기존 설치의 설정은 바꾸지 않습니다.
+- 업데이트 확인과 다운로드는 `gh` 대신 운영체제의 `curl`로 공개 Releases에서 HTTPS로 받습니다. 서명·체크섬 검사는 그대로입니다.
+- 릴리스 워크플로는 저장소 ID만 확인하고 공개 저장소에서도 서명합니다. 서명 작업은 `v1.*` 태그 푸시에서만 실행됩니다.
+
 ## 1.0.0
 
 - Windows x64, macOS Apple Silicon·Intel의 네이티브 빌드와 서명된 배포 피드를 제공합니다.

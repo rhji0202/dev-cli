@@ -1,6 +1,6 @@
 [package]
 name = "dev-cli"
-version = "1.0.0"
+version = "1.1.0"
 default-run = "dev"
 edition = "2024"
 description = "개발 저장소와 VS Code 작업 공간을 관리하고 새 장치에 복원하는 CLI"

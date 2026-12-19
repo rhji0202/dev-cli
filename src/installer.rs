@@ -22,6 +22,9 @@ struct Installer {
     /// 압축을 푼 패키지 폴더 (기본값은 설치 프로그램의 폴더)
     #[arg(long)]
     package: Option<PathBuf>,
+    /// SHA256SUMS, SHA256SUMS.sig와 이 설치기의 ZIP을 받은 폴더. 설치 전에 서명과 ZIP 체크섬을 검증합니다
+    #[arg(long, value_name = "DIR")]
+    release: Option<PathBuf>,
     /// 격리된 로컬 업데이트 소스 (시험용)
     #[arg(long, requires = "public_key")]
     local_source: Option<PathBuf>,
@@ -58,6 +61,10 @@ fn run() -> Result<i32> {
             (None, None) => Source::Github,
             _ => bail!("로컬 소스와 공개 키가 모두 필요합니다"),
         };
+        if let Some(release) = args.release {
+            update::verify_release(&release.canonicalize()?, &source)?;
+            println!("서명 확인 SHA256SUMS");
+        }
         update::install(&prefix, &package, source)?;
         println!("설치 완료 {}", prefix.display());
         return Ok(0);
