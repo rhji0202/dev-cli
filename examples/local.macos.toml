@@ -1,0 +1,8 @@
+root = "~/dev"
+editor = "code"
+
+# [paths]
+# sandbox = "~/다른 폴더/sandbox"
+
+# [legacy_paths]
+# widget = ["~/이전 폴더/widget"]

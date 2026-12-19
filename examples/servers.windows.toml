@@ -1,0 +1,6 @@
+# 이 장치의 설정 디렉터리에 servers.toml로 복사한 뒤 실제 값으로 수정하세요.
+[servers.widget]
+program = 'C:\Program Files\nodejs\node.exe'
+args = ["server.js", "--port", "4200"]
+cwd = "웹 앱"
+port = 4200

@@ -1,0 +1,35 @@
+version = 1
+
+# dev scan으로 실제 경로를 찾은 뒤 dev add로 등록할 수 있습니다.
+# 아래 등록 예시와 동일한 이름·별칭으로 상태 확인: dev status wg
+
+[projects.widget]
+kind = "repo"
+path = "work/widget/widget"
+aliases = ["wg"]
+tools = ["git"]
+
+[projects.widget-release]
+kind = "repo"
+path = "work/widget/widget_release"
+tools = ["git"]
+
+[projects.demo]
+kind = "repo"
+path = "work/demo/demo"
+aliases = ["dm"]
+tools = ["git"]
+
+[projects.sample]
+kind = "workspace"
+path = "work/sample/sample-desktop.code-workspace"
+
+[projects.sample-web]
+kind = "repo"
+path = "work/sample/sample-web"
+tools = ["git"]
+
+[projects.sandbox]
+kind = "repo"
+path = "ai/sandbox"
+tools = ["git"]

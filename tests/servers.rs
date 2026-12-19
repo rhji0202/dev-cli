@@ -1,0 +1,648 @@
+use std::{
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+
+const BIN: &str = env!("CARGO_BIN_EXE_dev");
+const FLAG: &str = "DEV_CLI_FIXTURE_TCP_PORT";
+
+// The project starts a launcher, which starts the actual listener as its child.
+#[test]
+fn fixture_launcher() {
+    if std::env::var_os(FLAG).is_none() {
+        return;
+    }
+    assert!(Path::new("project marker").is_file());
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "fixture_listener", "--nocapture"])
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+#[test]
+fn fixture_listener() {
+    let Ok(port) = std::env::var(FLAG) else {
+        return;
+    };
+    if let Ok(expected) = std::env::var("DEV_CLI_FIXTURE_EXPECT_SECRET") {
+        println!("{expected}");
+        eprintln!("{expected}");
+        assert!(std::env::var("API_TOKEN").ok().as_deref() == Some(&expected));
+    }
+    let listener = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+    if let Some(path) = std::env::var_os("DEV_CLI_FIXTURE_PORT_FILE") {
+        fs::write(path, listener.local_addr().unwrap().port().to_string()).unwrap();
+    }
+    println!("fixture stdout");
+    eprintln!("fixture stderr");
+    for mut client in listener.incoming().flatten() {
+        let _ = write!(client, "{}", std::process::id());
+        println!("client accepted");
+    }
+}
+
+fn set_variable(f: &Fixture, project: &str, key: &str, value: &str) {
+    let mut process = f
+        .cmd()
+        .args(["env", "set", project, key, "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(process.stdin.take().unwrap(), "{value}").unwrap();
+    let output = checked(process.wait_with_output().unwrap(), true);
+    assert!(!output.contains(value));
+}
+
+#[test]
+fn local_environment_and_dashboard() {
+    let f = Fixture::new();
+    checked(
+        Command::new("git")
+            .arg("-C")
+            .arg(&f.project)
+            .args(["init", "-b", "fixture-main"])
+            .output()
+            .unwrap(),
+        true,
+    );
+    let secret = "fixture-only-secret-731";
+    assert!(
+        !f.run(&["env", "set", "ta", "API_TOKEN", secret], false)
+            .contains(secret)
+    );
+    set_variable(&f, "TA", "API_TOKEN", secret);
+    assert!(
+        f.run(&["env", "list", "test-app"], true)
+            .contains("API_TOKEN=********")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(f.config.join("env.toml"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+    }
+    for args in [
+        &["up", "ta", "--dry-run"][..],
+        &["config", "ta"],
+        &["env", "list", "TA"],
+        &["dashboard", "--once"],
+        &["env", "remove", "ta", "API_TOKEN", "--dry-run"],
+    ] {
+        assert!(!f.run(args, true).contains(secret));
+    }
+    let doctor = f.cmd().args(["doctor", "ta", "--json"]).output().unwrap();
+    assert!(!String::from_utf8_lossy(&doctor.stdout).contains(secret));
+    assert!(!String::from_utf8_lossy(&doctor.stderr).contains(secret));
+    let dest = f.temp.path().join("export.toml");
+    let export = checked(
+        f.cmd()
+            .args(["sync", "export"])
+            .arg(&dest)
+            .arg("--apply")
+            .output()
+            .unwrap(),
+        true,
+    );
+    assert!(!export.contains(secret) && !fs::read_to_string(dest).unwrap().contains(secret));
+    let first = checked(
+        f.cmd()
+            .args(["up", "ta"])
+            .env("DEV_CLI_FIXTURE_EXPECT_SECRET", secret)
+            .output()
+            .unwrap(),
+        true,
+    );
+    assert!(!first.contains(secret) && probe(f.port).is_some());
+    let dashboard = f.run(&["dashboard"], true);
+    assert!(
+        dashboard.contains("fixture-main")
+            && dashboard.contains("untracked 1")
+            && dashboard.contains("running")
+            && dashboard.contains(&f.port.to_string())
+            && !dashboard.contains("\x1b")
+    );
+    let logs = f.run(&["logs", "ta"], true);
+    assert!(logs.contains("저장하지") && !logs.contains(secret));
+    let second = "fixture-only-replacement-953";
+    set_variable(&f, "ta", "API_TOKEN", second);
+    let restart = checked(
+        f.cmd()
+            .args(["restart", "ta"])
+            .env("DEV_CLI_FIXTURE_EXPECT_SECRET", second)
+            .output()
+            .unwrap(),
+        true,
+    );
+    assert!(!restart.contains(second));
+    for item in fs::read_dir(f.config.join("runtime"))
+        .unwrap()
+        .flatten()
+        .filter(|i| i.path().is_dir())
+    {
+        for file in ["state.json", "request", "server.log"] {
+            let text = fs::read_to_string(item.path().join(file)).unwrap();
+            assert!(!text.contains(secret) && !text.contains(second));
+        }
+    }
+    f.run(&["down", "ta"], true);
+    f.run(&["env", "remove", "ta", "API_TOKEN"], true);
+    assert!(!f.run(&["env", "list", "ta"], true).contains("API_TOKEN"));
+    let path = f.config.join("env.toml");
+    fs::write(&path, format!("bad = ['{secret}'")).unwrap();
+    assert!(!f.run(&["up", "ta", "--dry-run"], false).contains(secret));
+    fs::remove_file(path).unwrap();
+    let original = fs::read(f.config.join("servers.toml")).unwrap();
+    f.run(
+        &["config", "ta", "set", "--program", "git", "--port", "0"],
+        false,
+    );
+    f.run(&["config", "ta", "unset", "--dry-run"], true);
+    assert_eq!(original, fs::read(f.config.join("servers.toml")).unwrap());
+    f.run(&["config", "ta", "unset"], true);
+    assert!(f.run(&["dashboard"], true).contains("설정 필요"));
+}
+
+#[test]
+fn workspace_ownership_and_rollback() {
+    let f = Fixture::new();
+    let catalog = f.config.join("projects.toml");
+    let mut entries = fs::OpenOptions::new().append(true).open(catalog).unwrap();
+    for name in ["api", "broken"] {
+        writeln!(
+            entries,
+            "[projects.{name}]\nkind='workspace'\npath='{name}.code-workspace'"
+        )
+        .unwrap();
+        fs::write(
+            f.project
+                .parent()
+                .unwrap()
+                .join(format!("{name}.code-workspace")),
+            "{}",
+        )
+        .unwrap();
+    }
+    let other = TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let exe = std::env::current_exe().unwrap();
+    let configure = |name, test, port: u16| {
+        checked(
+            f.cmd()
+                .args(["config", name, "set", "--program"])
+                .arg(&exe)
+                .args([
+                    "--arg=--exact",
+                    "--arg",
+                    test,
+                    "--arg=--nocapture",
+                    "--cwd",
+                    "한글 앱",
+                    "--port",
+                    &port.to_string(),
+                ])
+                .output()
+                .unwrap(),
+            true,
+        );
+    };
+    configure("api", "fixture_launcher", f.port);
+    f.run(&["workspace", "create", "team", "ta", "TA"], false);
+    f.run(
+        &["workspace", "create", "team", "ta", "api", "--dry-run"],
+        true,
+    );
+    assert!(!f.config.join("workspaces.toml").exists());
+    f.run(&["workspace", "create", "team", "ta", "api"], true);
+    f.run(&["workspace", "up", "team", "--dry-run"], false);
+    assert!(!f.config.join("runtime").exists());
+    configure("api", "fixture_launcher", other);
+    set_variable(&f, "api", FLAG, &other.to_string());
+    f.run(&["workspace", "up", "team", "--dry-run"], true);
+    assert!(!f.config.join("runtime").exists());
+    f.run(&["workspace", "up", "TEAM"], true);
+    let before = [probe(f.port).unwrap(), probe(other).unwrap()];
+    f.run(&["workspace", "up", "team"], true);
+    f.run(&["workspace", "down", "team", "--dry-run"], true);
+    assert_eq!(before, [probe(f.port).unwrap(), probe(other).unwrap()]);
+    let status = f.run(&["workspace", "status", "team"], true);
+    assert_eq!(
+        status
+            .lines()
+            .filter(|l| l.contains("\trunning\t") && l.ends_with("\tteam"))
+            .count(),
+        2
+    );
+    f.run(&["workspace", "delete", "team"], false);
+    f.run(&["workspace", "edit", "team", "ta"], false);
+    f.run(&["workspace", "restart", "team"], true);
+    assert_ne!(before[0], probe(f.port).unwrap());
+    assert_ne!(before[1], probe(other).unwrap());
+    f.run(&["workspace", "down", "team"], true);
+    assert_eq!([probe(f.port), probe(other)], [None, None]);
+    f.run(&["up", "ta"], true);
+    let existing = probe(f.port).unwrap();
+    let free = TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    configure("broken", "nonexistent_test_exits_immediately", free);
+    f.run(&["workspace", "edit", "team", "ta", "api", "broken"], true);
+    f.run(&["workspace", "up", "team"], false);
+    assert_eq!(probe(other), None);
+    assert_eq!(probe(f.port), Some(existing));
+    f.run(&["workspace", "edit", "team", "ta", "api"], true);
+    f.run(&["workspace", "up", "team"], true);
+    f.run(&["workspace", "restart", "team"], true);
+    f.run(&["workspace", "down", "team"], true);
+    assert_eq!(probe(f.port), Some(existing));
+    assert_eq!(probe(other), None);
+    f.run(&["workspace", "delete", "team"], true);
+    assert!(!f.run(&["workspace", "list"], true).contains("team"));
+}
+
+#[test]
+fn completions_cover_the_command_tree() {
+    let f = Fixture::new();
+    for shell in ["powershell", "zsh"] {
+        let script = f.run(&["completion", shell], true);
+        for token in [
+            "workspace",
+            "dashboard",
+            "env",
+            "config",
+            "completion",
+            "--once",
+            "--stdin",
+            "--dry-run",
+            "--program",
+            "--tail",
+            "bootstrap",
+            "disk",
+            "clean",
+            "--dependencies",
+            "backup",
+            "--include-servers",
+            "github",
+            "gh",
+            "orca",
+            "checks",
+            "activate",
+            "--repo-id",
+        ] {
+            assert!(script.contains(token), "{shell}: {token}");
+        }
+    }
+}
+fn probe(port: u16) -> Option<u32> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut pid = String::new();
+    stream.read_to_string(&mut pid).ok()?;
+    pid.parse().ok()
+}
+fn checked(out: Output, ok: bool) -> String {
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.success(), ok, "{text}");
+    text
+}
+struct Fixture {
+    temp: TempDir,
+    config: PathBuf,
+    project: PathBuf,
+    port: u16,
+}
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("설정 폴더");
+        let root = temp.path().join("개발 폴더");
+        let project = root.join("한글 앱");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("project marker"), "").unwrap();
+        let port = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let f = Self {
+            temp,
+            config,
+            project,
+            port,
+        };
+        checked(
+            f.cmd()
+                .arg("init")
+                .arg("--root")
+                .arg(root)
+                .args(["--editor", "code"])
+                .output()
+                .unwrap(),
+            true,
+        );
+        fs::write(
+            f.config.join("projects.toml"),
+            "version=1\n[projects.test-app]\nkind='repo'\npath='한글 앱'\naliases=['ta']\n",
+        )
+        .unwrap();
+        f.configure("fixture_launcher", port);
+        f
+    }
+    fn cmd(&self) -> Command {
+        let mut cmd = Command::new(BIN);
+        cmd.env("DEV_CONFIG_DIR", &self.config)
+            .env(FLAG, self.port.to_string())
+            .stdin(Stdio::null());
+        cmd
+    }
+    fn run(&self, args: &[&str], ok: bool) -> String {
+        checked(self.cmd().args(args).output().unwrap(), ok)
+    }
+    fn configure(&self, test: &str, port: u16) {
+        let exe = toml::Value::String(std::env::current_exe().unwrap().to_str().unwrap().into());
+        fs::write(self.config.join("servers.toml"), format!("[servers.test-app]\nprogram={exe}\nargs=['--exact','{test}','--nocapture']\ncwd='.'\nport={port}\n")).unwrap();
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.cmd().args(["down", "ta"]).output();
+    }
+}
+struct OwnedChild(Child);
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn lifecycle_and_failure_recovery() {
+    let f = Fixture::new();
+    let files = ["projects.toml", "local.toml"];
+    let before = files.map(|p| fs::read(f.config.join(p)).unwrap());
+    // A separate server outside the managed tree must survive all operations.
+    let note = f.temp.path().join("unmanaged port");
+    let _unrelated = OwnedChild(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "fixture_listener", "--nocapture"])
+            .env(FLAG, "0")
+            .env("DEV_CLI_FIXTURE_PORT_FILE", &note)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    let other: u16 = loop {
+        if let Some(port) = fs::read_to_string(&note).ok().and_then(|s| s.parse().ok()) {
+            break port;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(25));
+    };
+    let outsider = probe(other).unwrap();
+    f.run(&["up", "TA", "--dry-run"], true);
+    f.run(&["restart", "TA", "--dry-run"], true);
+    f.run(&["down", "TA", "--dry-run"], true);
+    assert!(!f.config.join("runtime").exists());
+    let a = f
+        .cmd()
+        .args(["up", "ta"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let b = f.cmd().args(["up", "test-app"]).output().unwrap();
+    let a = a.wait_with_output().unwrap();
+    assert_ne!(a.status.success(), b.status.success(), "{a:?} {b:?}");
+    let first = probe(f.port).unwrap();
+    let ps = f.run(&["ps"], true);
+    assert!(
+        ps.contains("test-app\trunning\t") && ps.contains(&f.port.to_string()),
+        "{ps}"
+    );
+    let ports = f.run(&["ports"], true);
+    assert!(
+        ports
+            .lines()
+            .any(|s| s.starts_with(&format!("{}\t", f.port))
+                && s.contains(&format!("\t{first}\t"))
+                && s.ends_with("test-app"))
+    );
+    assert!(
+        ports
+            .lines()
+            .any(|s| s.contains(&format!("\t{outsider}\t")) && s.ends_with('-'))
+    );
+    let log = f.run(&["logs", "TA"], true);
+    assert!(log.contains("fixture stdout") && log.contains("fixture stderr"));
+    assert_eq!(
+        f.run(&["logs", "ta", "--tail", "1"], true).lines().count(),
+        1
+    );
+    assert!(f.run(&["logs", "ta", "--tail", "0"], true).is_empty());
+    f.run(&["down", "TA", "--dry-run"], true);
+    assert_eq!(probe(f.port), Some(first));
+    f.configure("fixture_launcher", other);
+    assert!(
+        f.run(&["restart", "ta"], false)
+            .contains(&other.to_string())
+    );
+    assert_eq!(probe(f.port), Some(first));
+    f.configure("fixture_launcher", f.port);
+    f.run(&["restart", "ta"], true);
+    let second = probe(f.port).unwrap();
+    assert_ne!(first, second);
+    let follow = f
+        .cmd()
+        .args(["logs", "ta", "--tail", "0", "--follow"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(probe(f.port), Some(second));
+    f.run(&["down", "test-app"], true);
+    assert!(checked(follow.wait_with_output().unwrap(), true).contains("client accepted"));
+    assert_eq!(probe(f.port), None);
+    f.configure("fixture_launcher", other);
+    f.run(&["up", "ta"], false);
+    assert_eq!(probe(other), Some(outsider));
+    f.configure("nonexistent_test_exits_immediately", f.port);
+    f.run(&["up", "ta"], false);
+    assert!(f.run(&["ps"], true).contains("test-app\tfailed"));
+    f.configure("fixture_launcher", f.port);
+    f.run(&["up", "ta"], true);
+    f.run(&["down", "ta"], true);
+    // Simulate a persisted, recycled PID. A dead lease offers no authority to kill.
+    let target = fs::read_dir(f.config.join("runtime"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().is_dir())
+        .unwrap()
+        .path();
+    let record = target.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    state["phase"] = "Running".into();
+    state["pid"] = outsider.into();
+    fs::write(record, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(f.run(&["ps"], true).contains("test-app\tstale"));
+    f.run(&["down", "ta"], true);
+    assert_eq!(probe(other), Some(outsider));
+    assert_eq!(probe(f.port), None);
+    assert_eq!(files.map(|p| fs::read(f.config.join(p)).unwrap()), before);
+    assert_eq!(fs::read_dir(&f.project).unwrap().count(), 1);
+}
+
+#[test]
+fn node_detection_and_private_config() {
+    let f = Fixture::new();
+    fs::remove_file(f.config.join("servers.toml")).unwrap();
+    fs::write(
+        f.project.join("package.json"),
+        r#"{"scripts":{"dev":"node server.js"}}"#,
+    )
+    .unwrap();
+    fs::write(f.project.join("yarn.lock"), "").unwrap();
+    fs::write(f.project.join("pnpm-lock.yaml"), "").unwrap();
+    assert!(
+        f.run(&["up", "ta", "--dry-run"], false)
+            .contains("servers.toml")
+    );
+    fs::remove_file(f.project.join("yarn.lock")).unwrap();
+    fs::write(
+        f.project.join("package.json"),
+        r#"{"scripts":{"dev":"node server.js"},"packageManager":"wget@1"}"#,
+    )
+    .unwrap();
+    assert!(
+        f.run(&["up", "ta", "--dry-run"], false)
+            .contains("servers.toml")
+    );
+    let payload = "sentinel-never-export";
+    fs::write(
+        f.config.join("servers.toml"),
+        format!("[servers.test-app]\nprogram='dev'\nargs=['{payload}']\nunknown='{payload}'"),
+    )
+    .unwrap();
+    assert!(!f.run(&["up", "ta"], false).contains(payload));
+    let export = f.temp.path().join("export.toml");
+    checked(
+        f.cmd()
+            .args(["sync", "export"])
+            .arg(&export)
+            .arg("--apply")
+            .output()
+            .unwrap(),
+        true,
+    );
+    assert!(!fs::read_to_string(&export).unwrap().contains(payload));
+    fs::write(
+        &export,
+        format!("version=1\n[projects.bad]\nkind='repo'\npath='bad'\nprogram='{payload}'"),
+    )
+    .unwrap();
+    checked(
+        f.cmd()
+            .args(["sync", "import"])
+            .arg(export)
+            .arg("--apply")
+            .output()
+            .unwrap(),
+        false,
+    );
+    assert!(!f.config.join("runtime").exists());
+}
+
+#[test]
+fn existing_catalog_names_and_aliases() {
+    let f = Fixture::new();
+    let contents = match std::env::var_os("DEV_CLI_TEST_SHARED_LIST") {
+        Some(source) => fs::read_to_string(source).unwrap(),
+        None => include_str!("../examples/projects.toml").into(),
+    };
+    fs::write(f.config.join("projects.toml"), &contents).unwrap();
+    let shared: toml::Table = toml::from_str(contents.trim_start_matches('\u{feff}')).unwrap();
+    let projects = shared["projects"].as_table().unwrap();
+    assert!(!projects.is_empty());
+    let ps = f.run(&["ps"], true);
+    for (key, project) in projects {
+        assert!(
+            ps.lines()
+                .any(|s| s.starts_with(&format!("{key}\tstopped\t")))
+        );
+        if let Some(aliases) = project.get("aliases") {
+            for alias in aliases.as_array().unwrap() {
+                let output = f.run(&["down", alias.as_str().unwrap(), "--dry-run"], true);
+                assert!(output.contains(key), "{output}");
+            }
+        }
+    }
+    assert!(!f.config.join("runtime").exists());
+}
+
+#[test]
+#[ignore = "requires node and npm on PATH"]
+fn npm_project_without_device_override() {
+    let f = Fixture::new();
+    fs::remove_file(f.config.join("servers.toml")).unwrap();
+    fs::write(
+        f.project.join("package.json"),
+        r#"{"name":"dev-cli-fixture","private":true,"scripts":{"dev":"node listener.cjs"}}"#,
+    )
+    .unwrap();
+    fs::write(f.project.join("package-lock.json"), "{}").unwrap();
+    fs::write(f.project.join("listener.cjs"), "const net = require('node:net'); net.createServer(c => c.end(String(process.pid))).listen(Number(process.env.DEV_CLI_FIXTURE_TCP_PORT), '127.0.0.1', () => console.log('fixture npm ready'));").unwrap();
+    checked(
+        f.cmd()
+            .args(["up", "ta"])
+            .env("npm_config_userconfig", f.temp.path().join("empty.npmrc"))
+            .env(
+                "npm_config_globalconfig",
+                f.temp.path().join("empty-global.npmrc"),
+            )
+            .env("npm_config_cache", f.temp.path().join("npm-cache"))
+            .env("npm_config_offline", "true")
+            .env("npm_config_update_notifier", "false")
+            .output()
+            .unwrap(),
+        true,
+    );
+    let start = Instant::now();
+    while probe(f.port).is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{}",
+            f.run(&["logs", "ta"], true)
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(f.run(&["logs", "ta"], true).contains("fixture npm ready"));
+    assert!(f.run(&["ps"], true).contains(&format!("\t{}\t", f.port)));
+    f.run(&["down", "ta"], true);
+    assert_eq!(probe(f.port), None);
+}

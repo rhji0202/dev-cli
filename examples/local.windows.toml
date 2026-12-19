@@ -1,0 +1,10 @@
+root = "~/dev"
+editor = "code"
+
+[legacy_paths]
+widget = ["~/old/widget"]
+demo = ["~/old/demo"]
+
+# 특정 프로젝트가 이 장치에서만 다른 위치에 있을 때 사용합니다.
+# [paths]
+# sandbox = "~/other/sandbox"

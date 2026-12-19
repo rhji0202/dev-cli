@@ -1,0 +1,704 @@
+pub mod dashboard;
+mod listeners;
+mod plan;
+mod tree;
+pub mod workspace;
+pub use plan::config;
+
+use crate::{
+    Error, Result,
+    catalog::{Catalog, config_dir, valid_name},
+    cli::ServerTarget,
+    environment::{self, Variables},
+    safe_fs::error,
+};
+use plan::Plan;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const POLL: Duration = Duration::from_millis(80);
+const STARTUP: Duration = Duration::from_secs(20);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Up,
+    Down,
+    Restart,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Launch {
+    name: String,
+    id: String,
+    plan: Plan,
+    env: Variables,
+    workspace: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct State {
+    name: String,
+    id: String,
+    supervisor: u32,
+    pid: Option<u32>,
+    phase: Phase,
+    detail: String,
+    #[serde(default)]
+    workspace: Option<String>,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+enum Phase {
+    Starting,
+    Running,
+    Stopped,
+    Failed,
+}
+
+struct Target {
+    dir: PathBuf,
+}
+
+// On Windows a reader can briefly see ACCESS_DENIED while another process
+// replaces or unlinks a file that was open. Keep the atomic rename protocol.
+fn runtime_io<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match op() {
+            Err(e)
+                if cfg!(windows)
+                    && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(20))
+            }
+            result => return result,
+        }
+    }
+}
+
+impl Target {
+    fn new(runtime: &Path, name: &str) -> Self {
+        // Catalog names can contain separators, reserved DOS names and punctuation.
+        let key: String = name
+            .to_lowercase()
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Self {
+            dir: runtime.join(format!("p-{key}")),
+        }
+    }
+    fn state(&self) -> Result<Option<State>> {
+        match runtime_io(|| fs::read(self.dir.join("state.json"))) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|_| Error::run("서버 상태 기록을 읽을 수 없습니다.")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::run(format!("state.json 읽기 실패: {e}"))),
+        }
+    }
+    fn write(&self, file: &str, bytes: &[u8]) -> Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.dir).map_err(error)?;
+        tmp.write_all(bytes).map_err(error)?;
+        let mut staged = Some(tmp.into_temp_path());
+        runtime_io(
+            || match staged.take().unwrap().persist(self.dir.join(file)) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    staged = Some(e.path);
+                    Err(e.error)
+                }
+            },
+        )
+        .map_err(|e| Error::run(format!("{file} 교체 실패: {e}")))
+    }
+    fn save(&self, state: &State) -> Result<()> {
+        self.write(
+            "state.json",
+            &serde_json::to_vec(state).map_err(|e| Error::run(e.to_string()))?,
+        )
+    }
+    fn requested(&self, id: &str) -> Result<bool> {
+        match runtime_io(|| fs::read(self.dir.join("request"))) {
+            Ok(bytes) => Ok(bytes == id.as_bytes()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(Error::run(format!("request 읽기 실패: {e}"))),
+        }
+    }
+    fn held(&self) -> Result<bool> {
+        let file = match File::open(self.dir.join("lease")) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(error(e)),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(fs::TryLockError::Error(e)) => Err(error(e)),
+        }
+    }
+    fn stop(&self) -> Result<()> {
+        match runtime_io(|| fs::remove_file(self.dir.join("request"))) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(error(e)),
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.held()? {
+            if Instant::now() >= deadline {
+                return Err(Error::run(
+                    "감시 프로세스의 종료를 확인하지 못했습니다. dev ps를 확인하세요.",
+                ));
+            }
+            thread::sleep(POLL);
+        }
+        self.check_orphan()?;
+        if let Some(mut state) = self.state()?
+            && matches!(state.phase, Phase::Starting | Phase::Running)
+        {
+            state.phase = Phase::Stopped;
+            state.pid = None;
+            self.save(&state)?;
+        }
+        Ok(())
+    }
+    fn check_orphan(&self) -> Result<()> {
+        #[cfg(unix)]
+        if let Some(state) = self.state()?
+            && matches!(state.phase, Phase::Starting | Phase::Running)
+            && tree::group_remains(state.supervisor)
+        {
+            return Err(Error::run(
+                "감시 프로세스 없이 그룹이 남았습니다. 소유권을 확인할 수 없어 수동 확인이 필요합니다.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    let builder = &mut fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(path) {
+        Ok(()) => Ok(()),
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(path)
+                    .is_ok_and(|m| m.is_dir() && !crate::init::link(&m)) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(error(e)),
+    }
+}
+fn lock_file(path: PathBuf) -> Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(error)
+}
+
+// Use the recorded canonical name for cleanup even after removing the catalog entry.
+fn canonical(catalog: &Catalog, runtime: &Path, name: &str, allow_removed: bool) -> Result<String> {
+    match catalog.lookup(name) {
+        Ok((key, _)) => Ok(key.into()),
+        Err(_) if allow_removed && valid_name(name) => Target::new(runtime, name)
+            .state()?
+            .filter(|s| s.name.to_lowercase() == name.to_lowercase())
+            .map(|s| s.name)
+            .ok_or_else(|| Error::config("미등록 이름이거나 서버 기록이 없습니다.")),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn action(args: ServerTarget, action: Action) -> Result<()> {
+    let config = config_dir()?;
+    let catalog = Catalog::load()?;
+    let runtime = config.join("runtime");
+    let name = canonical(
+        &catalog,
+        &runtime,
+        &args.name,
+        matches!(action, Action::Down),
+    )?;
+    let target = Target::new(&runtime, &name);
+    let plan = if matches!(action, Action::Down) {
+        None
+    } else {
+        Some(plan::resolve(&catalog, &name, &config)?)
+    };
+    if plan.is_none() && !target.dir.try_exists().map_err(error)? {
+        println!("{name}: stopped");
+        return Ok(());
+    }
+    let _lock = control(&runtime, args.dry_run)?;
+    let active = target.held()?;
+    if !active {
+        target.check_orphan()?;
+    }
+    if active && matches!(action, Action::Up) {
+        return Err(Error::run(format!("{name}: 이미 실행 중입니다.")));
+    }
+    if let Some(ref plan) = plan {
+        check_port(plan, &target, active)?;
+        println!(
+            "{name}: {} {} (cwd {}, 예상 TCP {})",
+            if matches!(action, Action::Restart) {
+                "restart"
+            } else {
+                "up"
+            },
+            plan.program.display(),
+            plan.cwd.display(),
+            plan.port
+                .map_or_else(|| "자동 조회".into(), |n| n.to_string())
+        );
+    } else {
+        println!("{name}: down");
+    }
+    let env = plan
+        .as_ref()
+        .map(|_| environment::variables(&config, &name))
+        .transpose()?
+        .unwrap_or_default();
+    if args.dry_run {
+        println!("dry-run");
+        return Ok(());
+    }
+    private_dir(&target.dir)?;
+    if !matches!(action, Action::Up) {
+        target.stop()?;
+    }
+    if let Some(plan) = plan {
+        start(&target, name, plan, env, None)?;
+    } else {
+        println!("{name}: stopped");
+    }
+    Ok(())
+}
+
+pub(crate) fn maintenance_lock(runtime: &Path, apply: bool) -> Result<Option<File>> {
+    crate::safe_fs::inspect(&runtime.join("control.lock"))?;
+    control(runtime, !apply)
+}
+
+pub(crate) fn check_idle(runtime: &Path) -> Result<()> {
+    if crate::safe_fs::inspect(runtime)?.is_none() {
+        return Ok(());
+    }
+    // A plan may use another project's cwd. Protect all managed servers.
+    for item in fs::read_dir(runtime).map_err(error)? {
+        let item = item.map_err(error)?;
+        if !item.file_name().to_string_lossy().starts_with("p-") {
+            continue;
+        }
+        let target = Target { dir: item.path() };
+        for file in ["lease", "state.json", "request"] {
+            crate::safe_fs::inspect(&target.dir.join(file))?;
+        }
+        if target.held()?
+            || target
+                .state()?
+                .is_some_and(|s| matches!(s.phase, Phase::Running | Phase::Starting))
+        {
+            return Err(Error::run("실행 중이거나 상태가 불명확한 서버"));
+        }
+    }
+    Ok(())
+}
+
+fn control(runtime: &Path, dry: bool) -> Result<Option<File>> {
+    if dry {
+        return Ok(None);
+    }
+    private_dir(runtime)?;
+    let lock = lock_file(runtime.join("control.lock"))?;
+    lock.lock().map_err(error)?;
+    Ok(Some(lock))
+}
+
+fn check_port(plan: &Plan, target: &Target, active: bool) -> Result<()> {
+    if let Some(port) = plan.port {
+        let previous = target.state()?;
+        for row in listeners::snapshot()?
+            .into_iter()
+            .filter(|r| r.port == port)
+        {
+            if !active
+                || !previous
+                    .as_ref()
+                    .is_some_and(|s| tree::contains(&s.id, s.supervisor, row.pid))
+            {
+                return Err(Error::run(format!(
+                    "TCP {port} 포트 사용 중 (PID {}).",
+                    row.pid
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn start(
+    target: &Target,
+    name: String,
+    plan: Plan,
+    env: Variables,
+    workspace: Option<String>,
+) -> Result<()> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| Error::run("실행 ID를 생성할 수 없습니다."))?;
+    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let launch = Launch {
+        name,
+        id,
+        plan,
+        env,
+        workspace,
+    };
+    target.write("request", launch.id.as_bytes())?;
+    let result = (|| {
+        let mut cmd = Command::new(std::env::current_exe().map_err(error)?);
+        tree::detach(&mut cmd).map_err(error)?;
+        let mut supervisor = cmd
+            .arg("__supervise")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(error)?;
+        serde_json::to_writer(supervisor.stdin.take().unwrap(), &launch)
+            .map_err(|_| Error::run("감시 프로세스에 실행 계획을 전달하지 못했습니다."))?;
+        let deadline = Instant::now() + STARTUP + Duration::from_secs(8);
+        loop {
+            if let Some(state) = target.state()?
+                && state.id == launch.id
+            {
+                match state.phase {
+                    Phase::Running if target.held()? => {
+                        println!("{}: running PID {}", launch.name, state.pid.unwrap_or(0));
+                        return Ok(());
+                    }
+                    Phase::Failed => return Err(Error::run(state.detail)),
+                    _ => (),
+                }
+            }
+            if supervisor.try_wait().map_err(error)?.is_some() {
+                let detail = target
+                    .state()?
+                    .filter(|s| s.id == launch.id && !s.detail.is_empty())
+                    .map(|s| s.detail);
+                return Err(Error::run(detail.unwrap_or_else(|| {
+                    "감시 프로세스가 시작 중 종료되었습니다.".into()
+                })));
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::run("서버 시작 확인 시간 초과"));
+            }
+            thread::sleep(POLL);
+        }
+    })();
+    if result.is_err() {
+        target.stop()?;
+    }
+    result
+}
+
+pub fn supervise() -> Result<()> {
+    let launch: Launch = serde_json::from_reader(io::stdin().lock())
+        .map_err(|_| Error::run("실행 계획을 읽을 수 없습니다."))?;
+    if !valid_name(&launch.name)
+        || launch.id.len() != 32
+        || !launch.id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(Error::config("잘못된 실행 식별자입니다."));
+    }
+    let target = Target::new(&config_dir()?.join("runtime"), &launch.name);
+    let lease = lock_file(target.dir.join("lease"))?;
+    lease
+        .try_lock()
+        .map_err(|_| Error::run("감시 잠금이 사용 중입니다."))?;
+    if !target.requested(&launch.id)? {
+        return Ok(());
+    }
+    let mut state = State {
+        name: launch.name,
+        id: launch.id,
+        pid: None,
+        supervisor: std::process::id(),
+        phase: Phase::Starting,
+        detail: String::new(),
+        workspace: launch.workspace,
+    };
+    target.save(&state)?;
+    let _tree = match tree::Tree::enter(&state.id) {
+        Ok(tree) => tree,
+        Err(e) => {
+            state.phase = Phase::Failed;
+            state.detail = format!("격리된 서버 그룹을 생성할 수 없습니다: {e}");
+            return target.save(&state);
+        }
+    };
+    let result = run_child(&target, &mut state, launch.plan, launch.env);
+    match result {
+        Ok(()) => state.phase = Phase::Stopped,
+        Err(e) => {
+            state.phase = Phase::Failed;
+            state.detail = e.message;
+        }
+    }
+    target.save(&state)
+    // The tree guard terminates this supervisor and its group while the lease is still held.
+}
+
+fn run_child(target: &Target, state: &mut State, plan: Plan, env: Variables) -> Result<()> {
+    let log_path = target.dir.join("server.log");
+    crate::safe_fs::inspect(&log_path)?;
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut log = options
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(error)?;
+    let mut cmd = Command::new(plan.program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    if env.is_empty() {
+        cmd.stderr(log.try_clone().map_err(error)?).stdout(log);
+    } else {
+        writeln!(
+            log,
+            "[dev] 환경 변수가 설정되어 서버 출력을 저장하지 않습니다."
+        )
+        .map_err(error)?;
+        cmd.stderr(Stdio::null()).stdout(Stdio::null());
+    }
+    let mut child = cmd
+        .args(plan.args)
+        .envs(env)
+        .current_dir(plan.cwd)
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(error)?;
+    state.pid = Some(child.id());
+    target.save(state)?;
+    monitor(target, state, &mut child, plan.port)
+}
+fn monitor(
+    target: &Target,
+    state: &mut State,
+    child: &mut Child,
+    expected: Option<u16>,
+) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        if !target.requested(&state.id)? {
+            return Ok(());
+        }
+        if let Some(status) = child.try_wait().map_err(error)? {
+            return Err(Error::run(format!(
+                "서버 종료 ({status}). dev logs로 출력을 확인하세요."
+            )));
+        }
+        if state.phase == Phase::Starting && start.elapsed() >= Duration::from_millis(650) {
+            let ready = match expected {
+                None => true,
+                Some(port) => listeners::snapshot()?
+                    .iter()
+                    .any(|r| r.port == port && tree::contains(&state.id, state.supervisor, r.pid)),
+            };
+            if ready {
+                state.phase = Phase::Running;
+                target.save(state)?;
+            } else if start.elapsed() > STARTUP {
+                return Err(Error::run(
+                    "예상 TCP 포트를 서버 그룹에서 확인하지 못했습니다. dev logs를 확인하세요.",
+                ));
+            }
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn states(runtime: &Path) -> Result<BTreeMap<String, (State, bool)>> {
+    let mut states = BTreeMap::new();
+    if runtime.try_exists().map_err(error)? {
+        for item in fs::read_dir(runtime).map_err(error)? {
+            let item = item.map_err(error)?;
+            if !item.file_name().to_string_lossy().starts_with("p-")
+                || !item.file_type().map_err(error)?.is_dir()
+            {
+                continue;
+            }
+            let target = Target { dir: item.path() };
+            if let Some(state) = target.state()? {
+                states.insert(state.name.clone(), (state, target.held()?));
+            }
+        }
+    }
+    Ok(states)
+}
+
+#[derive(Clone)]
+pub struct ServerRow {
+    pub phase: &'static str,
+    pub pid: Option<u32>,
+    pub ports: String,
+    pub detail: String,
+    pub workspace: Option<String>,
+}
+impl Default for ServerRow {
+    fn default() -> Self {
+        Self {
+            phase: "stopped",
+            pid: None,
+            ports: "-".into(),
+            detail: String::new(),
+            workspace: None,
+        }
+    }
+}
+
+fn overview(ports: bool) -> Result<BTreeMap<String, ServerRow>> {
+    let states = states(&config_dir()?.join("runtime"))?;
+    let rows = listeners::snapshot()?;
+    let mut observed = BTreeMap::<String, BTreeSet<u16>>::new();
+    if ports {
+        println!("TCP\t주소\tPID\t프로세스\t관리 프로젝트");
+    }
+    for row in rows {
+        let owner = states
+            .iter()
+            .find(|(_, (s, held))| *held && tree::contains(&s.id, s.supervisor, row.pid))
+            .map(|(key, _)| key.as_str());
+        if ports {
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                row.port,
+                row.address,
+                row.pid,
+                row.process,
+                owner.unwrap_or("-")
+            );
+        }
+        if let Some(key) = owner {
+            observed.entry(key.to_owned()).or_default().insert(row.port);
+        }
+    }
+    Ok(states
+        .into_iter()
+        .map(|(key, (s, held))| {
+            let phase = match (&s.phase, held) {
+                (Phase::Failed, _) => "failed",
+                (Phase::Stopped, _) => "stopped",
+                (_, false) => "stale",
+                (Phase::Starting, true) => "starting",
+                (Phase::Running, true) => "running",
+            };
+            let ports = observed
+                .get(&key)
+                .map(|p| p.iter().map(u16::to_string).collect::<Vec<_>>().join(","))
+                .unwrap_or_else(|| "-".into());
+            (
+                key,
+                ServerRow {
+                    phase,
+                    pid: if held { s.pid } else { None },
+                    ports,
+                    detail: s.detail,
+                    workspace: if held { s.workspace } else { None },
+                },
+            )
+        })
+        .collect())
+}
+
+pub fn list(ports: bool) -> Result<()> {
+    let states = overview(ports)?;
+    if !ports {
+        let catalog = Catalog::load()?;
+        println!("프로젝트\t상태\tPID\tTCP\t진단");
+        for key in catalog
+            .projects
+            .keys()
+            .chain(states.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            let row = states.get(key).cloned().unwrap_or_default();
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                key,
+                row.phase,
+                row.pid.map_or_else(|| "-".into(), |p| p.to_string()),
+                row.ports,
+                row.detail
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn logs(name: &str, tail: usize, follow: bool) -> Result<()> {
+    let runtime = config_dir()?.join("runtime");
+    let name = canonical(&Catalog::load()?, &runtime, name, true)?;
+    let target = Target::new(&runtime, &name);
+    let path = target.dir.join("server.log");
+    crate::safe_fs::inspect(&path)?;
+    let mut log =
+        File::open(path).map_err(|e| Error::run(format!("{name}: 로그를 열 수 없습니다: {e}")))?;
+    // Scan backwards in fixed size blocks, then stream bytes (including partial lines).
+    let end = log.seek(SeekFrom::End(0)).map_err(error)?;
+    let mut offset = end;
+    let mut count = 0;
+    let mut block = [0u8; 8192];
+    'scan: while tail > 0 && offset > 0 {
+        let size = offset.min(block.len() as u64) as usize;
+        offset -= size as u64;
+        log.seek(SeekFrom::Start(offset)).map_err(error)?;
+        log.read_exact(&mut block[..size]).map_err(error)?;
+        for i in (0..size).rev() {
+            if block[i] == b'\n' && offset + i as u64 + 1 < end {
+                count += 1;
+                if count == tail {
+                    offset += i as u64 + 1;
+                    break 'scan;
+                }
+            }
+        }
+    }
+    log.seek(SeekFrom::Start(offset)).map_err(error)?;
+    let mut out = io::stdout().lock();
+    loop {
+        io::copy(&mut log, &mut out).map_err(error)?;
+        out.flush().map_err(error)?;
+        if !follow || !target.held()? {
+            io::copy(&mut log, &mut out).map_err(error)?;
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
