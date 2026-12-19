@@ -14,8 +14,10 @@
 
    ```sh
    python -c "from pathlib import Path as P; from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey as K; K.from_public_bytes(bytes.fromhex(P('public-key.hex').read_text().strip())).verify(bytes.fromhex(P('SHA256SUMS.sig').read_text().strip()),P('SHA256SUMS').read_bytes())"
-   python -c "import hashlib; from pathlib import Path as P; p,=P('.').glob('dev-cli-*.zip'); expected=dict(line.split('  ')[::-1] for line in P('SHA256SUMS').read_text().splitlines()); assert hashlib.sha256(p.read_bytes()).hexdigest()==expected[p.name]"
+   python -c "import hashlib,sys; from pathlib import Path as P; p,=P('.').glob('dev-cli-*.zip'); expected=dict(line.split('  ')[::-1] for line in P('SHA256SUMS').read_text().splitlines()); sys.exit(0 if hashlib.sha256(p.read_bytes()).hexdigest()==expected[p.name] else 'ZIP SHA-256 불일치')"
    ```
+
+두 명령이 모두 종료 코드 0을 반환했을 때 다음 단계로 진행하세요.
 
 3. 검증한 ZIP을 풀고 그 안의 설치기를 실행합니다. 상위 폴더는 미리 존재해야 하고 마지막 폴더는 새로 만듭니다. 사용자가 소유하고 다른 계정이 수정할 수 없는 로컬 경로를 사용하세요.
 

@@ -111,4 +111,13 @@ jobs:
       - name: Create private release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "dev-cli $GITHUB_REF_NAME" --notes-file CHANGELOG.md
+        run: |
+          notes="$RUNNER_TEMP/dev-cli-release.md"
+          cp CHANGELOG.md "$notes"
+          echo >> "$notes"
+          echo "## 네이티브 검증" >> "$notes"
+          echo >> "$notes"
+          echo "Windows x64, macOS Apple Silicon 및 Intel의 회귀 테스트·설치·0.9→1.0 업데이트 스모크를 통과했습니다." >> "$notes"
+          echo "커밋 ${GITHUB_SHA} · [GitHub Actions 검증 기록](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})" >> "$notes"
+          echo "설치 전 SHA256SUMS.sig와 SHA256SUMS를 확인하세요. 절차는 release/INSTALL.md에 있습니다." >> "$notes"
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "dev-cli $GITHUB_REF_NAME" --notes-file "$notes"
