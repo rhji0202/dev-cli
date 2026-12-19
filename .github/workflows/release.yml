@@ -1,0 +1,110 @@
+name: Release
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v1.*']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2022, target: x86_64-pc-windows-msvc, ext: '.exe' }
+          - { runner: macos-15, target: aarch64-apple-darwin, ext: '' }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, ext: '' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      TARGET: ${{ matrix.target }}
+      EXT: ${{ matrix.ext }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: v0.9.0
+          path: previous
+          persist-credentials: false
+      - name: Isolate configuration and verify native toolchain
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            mkdir -p /private/tmp/dev-cli-ci
+            echo TMPDIR=/private/tmp/dev-cli-ci >> "$GITHUB_ENV"
+          fi
+          echo "DEV_CONFIG_DIR=$RUNNER_TEMP/cli-test-config" >> "$GITHUB_ENV"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          args = [f"--remap-path-prefix={Path.cwd()}=/source", f"--remap-path-prefix={Path.home()}=/builder"]
+          if os.name == "nt":
+              args += ["-Clink-arg=/Brepro", "-Clink-arg=/PDBALTPATH:dev.pdb"]
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf8") as f:
+              f.write("CARGO_ENCODED_RUSTFLAGS=" + chr(31).join(args) + "\n")
+          PY
+          rustup toolchain install 1.98.1 --profile minimal --component clippy,rustfmt
+          echo RUSTUP_TOOLCHAIN=1.98.1 >> "$GITHUB_ENV"
+          rustc +1.98.1 -vV | grep -F "host: $TARGET"
+          python3 -m venv .release-venv
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            echo "$(pwd -W)/.release-venv/Scripts" >> "$GITHUB_PATH"
+            .release-venv/Scripts/python -m pip install cryptography==45.0.6
+          else
+            echo "$PWD/.release-venv/bin" >> "$GITHUB_PATH"
+            .release-venv/bin/python -m pip install cryptography==45.0.6
+          fi
+      - name: Native regression and release build
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+          cargo build --release --locked
+          cargo build --release --locked --manifest-path previous/Cargo.toml
+      - name: Isolated installation and update smoke
+        run: |
+          python scripts/update_smoke.py "$TARGET" "previous/target/release/dev$EXT" "target/release/dev$EXT" "target/release/dev-install$EXT"
+          mkdir native
+          cp "target/release/dev$EXT" "target/release/dev-install$EXT" native/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.target }}
+          path: native/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: native
+    if: startsWith(github.ref, 'refs/tags/v1.')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: artifacts
+      - name: Validate destination and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh repo view "$GITHUB_REPOSITORY" --json id,visibility -q '.id + "/" + .visibility')" = R_kgDOWaFaAw/PRIVATE
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          test "$GITHUB_REF_NAME" = "v$version"
+          python3 -m venv .release-venv
+          .release-venv/bin/pip install cryptography==45.0.6
+      - name: Sign reviewed native artifacts
+        env:
+          DEV_RELEASE_SIGNING_SEED: ${{ secrets.DEV_RELEASE_SIGNING_SEED }}
+        run: .release-venv/bin/python scripts/release.py "${GITHUB_REF_NAME#v}" artifacts dist
+      - name: Create private release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "dev-cli $GITHUB_REF_NAME" --notes-file CHANGELOG.md

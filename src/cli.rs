@@ -71,6 +71,11 @@ pub enum Backup {
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// 서명된 정식 릴리스를 확인합니다 (설치판은 적용·복구·자동 설정 지원)
+    Update {
+        #[command(subcommand)]
+        action: Option<dev_cli::update::Action>,
+    },
     /// 중단된 저장을 마무리하거나 검증된 백업에서 손상된 카탈로그를 복구합니다
     Recover {
         #[arg(long)]

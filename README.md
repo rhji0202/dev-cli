@@ -1,8 +1,12 @@
-# dev-cli 0.9.0
+# dev-cli 1.0.0
 
 Windows와 macOS에서 Git 저장소와 VS Code 작업 공간을 이름으로 엽니다. 기존 PC에서 목록과 복제 주소를 준비하고 새 PC에서 누락된 저장소를 복원할 수 있습니다. 패키지 이름은 `dev-cli`, 실행 명령은 `dev`입니다.
 
-## 설치와 첫 실행
+## 정식 패키지와 업데이트
+
+비공개 Releases에서 운영체제에 맞는 ZIP을 받아 설치하세요. 설치 폴더와 설정 폴더는 독립적이며 기존 카탈로그를 계속 사용합니다. 설치, 서명 확인, 자동 업데이트와 이전 버전 복구 명령은 [설치 안내](release/INSTALL.md)에 있습니다. [변경 기록](CHANGELOG.md)에는 성능 측정 조건과 버전별 변경점이 있습니다.
+
+## 소스 빌드와 첫 실행
 
 Rust stable과 Cargo, Git을 준비하세요. Windows MSVC 환경은 Visual Studio Build Tools의 C++ 빌드 도구, macOS는 Xcode Command Line Tools가 필요합니다. 저장소에서 아래 명령을 실행하면 바로 사용할 수 있습니다.
 
@@ -24,7 +28,7 @@ cargo build --release --locked
 ./target/release/dev doctor
 ```
 
-어느 디렉터리에서나 `dev`로 호출하려면 저장소에서 `cargo install --path . --locked`를 실행하세요. Cargo의 사용자 바이너리 폴더가 PATH에 있어야 합니다. 이후 예시의 `dev`는 위 릴리스 파일 경로로도 실행할 수 있습니다.
+어느 디렉터리에서나 `dev`로 호출하려면 저장소에서 `cargo install --path . --locked --bin dev`를 실행하세요. Cargo의 사용자 바이너리 폴더가 PATH에 있어야 합니다. 이후 예시의 `dev`는 위 릴리스 파일 경로로도 실행할 수 있습니다.
 
 ## GitHub 조회
 

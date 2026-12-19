@@ -66,6 +66,9 @@ fn run(command: Commands) -> Result<u8> {
             }
             maintenance::run(name, true, mode.apply, dependencies, false)?;
         }
+        Commands::Update { action } => {
+            dev_cli::update::standalone(action).map_err(|e| Error::run(format!("{e:#}")))?
+        }
         Commands::Recover { backup, mode } => backup::recover(backup.as_deref(), mode.apply)?,
         Commands::Backup { command } => backup::run(command)?,
         Commands::Git { command } => return git_manage::batch(command),
