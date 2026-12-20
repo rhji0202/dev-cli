@@ -1,6 +1,6 @@
 # 변경 기록
 
-## 다음 버전
+## 2.0.0
 
 - 최상위 `dev sync` 명령(`export`, `import`)을 제거했습니다. 새 PC로 옮길 때는 `projects.toml`을 복사해 `dev bootstrap --from <파일>`을 사용합니다. 이전에 내보낸 파일과 기존 설정 파일은 그대로 읽습니다. `dev git sync`는 유지됩니다.
 
