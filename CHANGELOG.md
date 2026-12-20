@@ -1,5 +1,10 @@
 # 변경 기록
 
+## 2.0.1
+
+- Windows에서 종료할 때 하위 프로세스를 함께 끝내는 셸(에이전트·IDE·CI 등)에서 `dev up`을 실행해도, 셸이 끝난 뒤 개발 서버가 계속 실행됩니다. 이전에는 서버가 함께 종료되고 `dev ps`에 stale로 남았습니다.
+- `dev branch delete`가 detached HEAD 상태에서는 삭제를 거부합니다. 이전에는 브랜치에만 있던 커밋의 유일한 참조가 지워질 수 있었습니다.
+
 ## 2.0.0
 
 - 최상위 `dev sync` 명령(`export`, `import`)을 제거했습니다. 새 PC로 옮길 때는 `projects.toml`을 복사해 `dev bootstrap --from <파일>`을 사용합니다. 이전에 내보낸 파일과 기존 설정 파일은 그대로 읽습니다. `dev git sync`는 유지됩니다.
