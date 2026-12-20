@@ -99,10 +99,6 @@ fn run(command: Commands) -> Result<u8> {
             mirror_dir,
             ..
         } => return doctor::run(name.as_deref(), json, fix, apply, mirror_dir.as_deref()),
-        Commands::Sync { command } => match command {
-            cli::Sync::Export { path, mode } => sync::export(&path, mode.apply)?,
-            cli::Sync::Import { path, mode } => sync::import(&path, mode.apply)?,
-        },
         Commands::Clone { name, options } => {
             return restore::clone_projects(name.as_deref(), &options);
         }

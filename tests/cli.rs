@@ -712,3 +712,36 @@ fn status_counts_files_renames_divergence_worktree_and_individual_errors() {
     }
     f.run(&["status", "unknown"], 2);
 }
+
+#[test]
+fn sync_command_is_not_provided() {
+    let f = Fixture::new();
+    let before = fs::read_to_string(f.config.join("projects.toml")).unwrap();
+    for args in [
+        &["sync"][..],
+        &["sync", "export", "shared.toml", "--apply"],
+        &["sync", "import", "shared.toml", "--apply"],
+    ] {
+        let out = f.cmd().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("'sync'"));
+    }
+    assert_eq!(
+        fs::read_to_string(f.config.join("projects.toml")).unwrap(),
+        before
+    );
+    assert!(
+        !f.run(&["--help"], 0)
+            .lines()
+            .any(|l| l.trim_start().starts_with("sync "))
+    );
+    f.run(&["git", "sync", "--help"], 0);
+    f.run(&["bootstrap", "--help"], 0);
+    for shell in ["powershell", "zsh"] {
+        let script = f.run(&["completion", shell], 0);
+        assert!(
+            !script.contains("'export'") && !script.contains("export:"),
+            "{shell}"
+        );
+    }
+}

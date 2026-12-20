@@ -27,9 +27,9 @@ dev git sync demo --apply
 
 ## 새 PC에서 저장소 복원하기
 
-1. 기존 PC에서 `dev sync export projects.toml`로 내보낼 목록과 복제 주소를 확인합니다. `dev sync export projects.toml --apply`로 저장한 뒤 파일을 새 PC로 옮깁니다. 다른 내용의 동명 파일이 있으면 새 이름을 사용하세요.
+1. 기존 PC의 `~/.config/dev/projects.toml`을 새 PC로 복사합니다. 복제할 저장소 항목에는 `remote = "https://github.com/example/widget.git"`처럼 HTTPS 주소가 있어야 하며, 없는 항목은 복제를 건너뜁니다. 이전 버전의 `dev sync export`로 만든 파일도 그대로 쓸 수 있습니다.
 2. 새 PC에서 파일을 둔 폴더로 이동해 `dev bootstrap --from projects.toml`로 복제할 경로를 확인합니다. 처음 설정하는 장치의 기본 루트는 `~/dev`, 편집기는 `code`입니다.
-3. `dev bootstrap --from projects.toml --apply`로 목록을 병합하고 누락된 저장소를 복제합니다. `dev doctor`로 결과를 확인하세요.
+3. `dev bootstrap --from projects.toml --apply`로 목록을 병합하고 누락된 저장소를 복제합니다. `dev doctor`로 결과를 확인하세요. 이미 설정한 PC에 목록을 합칠 때도 같은 명령을 씁니다.
 
 내보낸 목록에는 저장소 주소와 상대 경로가 들어갑니다. 커밋하지 않은 변경, 푸시하지 않은 커밋, 장치별 설정은 별도로 옮기세요. 인증이 필요한 저장소는 직접 복제하거나 `--mirror-dir`로 로컬 미러를 지정하세요. 기존 경로와 충돌하면 경로를 확인한 뒤 다시 실행합니다.
 
