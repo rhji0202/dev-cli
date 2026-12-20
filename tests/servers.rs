@@ -114,17 +114,6 @@ fn local_environment_and_dashboard() {
     let doctor = f.cmd().args(["doctor", "ta", "--json"]).output().unwrap();
     assert!(!String::from_utf8_lossy(&doctor.stdout).contains(secret));
     assert!(!String::from_utf8_lossy(&doctor.stderr).contains(secret));
-    let dest = f.temp.path().join("export.toml");
-    let export = checked(
-        f.cmd()
-            .args(["sync", "export"])
-            .arg(&dest)
-            .arg("--apply")
-            .output()
-            .unwrap(),
-        true,
-    );
-    assert!(!export.contains(secret) && !fs::read_to_string(dest).unwrap().contains(secret));
     let first = checked(
         f.cmd()
             .args(["up", "ta"])
@@ -654,31 +643,6 @@ fn node_detection_and_private_config() {
     )
     .unwrap();
     assert!(!f.run(&["up", "ta"], false).contains(payload));
-    let export = f.temp.path().join("export.toml");
-    checked(
-        f.cmd()
-            .args(["sync", "export"])
-            .arg(&export)
-            .arg("--apply")
-            .output()
-            .unwrap(),
-        true,
-    );
-    assert!(!fs::read_to_string(&export).unwrap().contains(payload));
-    fs::write(
-        &export,
-        format!("version=1\n[projects.bad]\nkind='repo'\npath='bad'\nprogram='{payload}'"),
-    )
-    .unwrap();
-    checked(
-        f.cmd()
-            .args(["sync", "import"])
-            .arg(export)
-            .arg("--apply")
-            .output()
-            .unwrap(),
-        false,
-    );
     assert!(!f.config.join("runtime").exists());
 }
 

@@ -90,63 +90,6 @@ fn portable(projects: &Projects) -> Result<()> {
     Ok(())
 }
 
-pub fn export(path: &Path, apply: bool) -> Result<()> {
-    let dir = catalog::config_dir()?;
-    safe_fs::config(&dir)?;
-    let dest = exchange(path, &dir)?;
-    let previous = read_file(&dest)?;
-    let files = storage::snapshot(&dir)?;
-    let mut shared = projects(&files.shared)?;
-    portable(&shared)?;
-    let catalog = Catalog::parse(&dir, &files)?;
-    let mut program = None;
-    for (name, p) in &mut shared.projects {
-        if p.kind == Kind::Repo && p.remote.is_none() {
-            let git = match &program {
-                Some(g) => g,
-                None => program.insert(remote::git()?),
-            };
-            p.remote = remote::discover(catalog.path(name), git)?;
-        }
-        if let Some(url) = &p.remote {
-            println!("[origin] {name}  {url}");
-        } else if p.kind == Kind::Repo {
-            println!("[skipped] {name}  안전한 origin 없음");
-        }
-    }
-    let body =
-        toml::to_string_pretty(&shared).map_err(|_| Error::config("공통 목록 직렬화 실패"))?;
-    if body.len() as u64 > LIMIT {
-        return Err(Error::config("내보낼 공통 목록이 너무 큽니다."));
-    }
-    if previous.as_deref() == Some(&body) {
-        println!("[skipped] 같은 파일이 이미 있습니다.");
-        return Ok(());
-    }
-    if previous.is_some() {
-        return Err(Error::run("내보내기 충돌. 다른 파일 이름을 지정하세요."));
-    }
-    safe_fs::outside_repo(
-        dest.parent()
-            .ok_or_else(|| Error::run("공유 폴더가 필요합니다."))?,
-    )?;
-    if apply {
-        safe_fs::create_file(&dest, &body)?;
-    }
-    println!(
-        "[{}] 공통 목록 {}개 (복제 정보 {}개) → {}",
-        if apply { "applied" } else { "planned" },
-        shared.projects.len(),
-        shared
-            .projects
-            .values()
-            .filter(|p| p.remote.is_some())
-            .count(),
-        dest.display()
-    );
-    Ok(())
-}
-
 fn load_bundle(path: &Path, dir: &Path) -> Result<Projects> {
     let p = exchange(path, dir)?;
     let text = read_file(&p)?.ok_or_else(|| Error::config("가져올 공통 파일이 없습니다."))?;
@@ -292,23 +235,6 @@ impl Settings {
         }
         Ok(())
     }
-}
-
-pub fn import(path: &Path, apply: bool) -> Result<()> {
-    let dir = catalog::config_dir()?;
-    let before = Settings::load(&dir)?;
-    let (Some(shared), Some(local)) = (&before.shared, &before.local) else {
-        return Err(Error::config(
-            "초기 설정이 필요합니다. dev bootstrap --from을 사용하세요.",
-        ));
-    };
-    let after = Snapshot {
-        shared: merge(shared, load_bundle(path, &dir)?)?,
-        local: local.clone(),
-    };
-    let catalog = Catalog::parse(&dir, &after)?;
-    println!("병합 후 대상 {}개", catalog.projects.len());
-    before.save(&dir, after, apply)
 }
 
 pub fn bootstrap(

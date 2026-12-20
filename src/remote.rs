@@ -41,23 +41,6 @@ pub fn https(url: &str) -> Option<&str> {
     }
     Some(rest)
 }
-fn portable_origin(raw: &str) -> Option<String> {
-    if https(raw).is_some() {
-        return Some(raw.to_owned());
-    }
-    let (host, path) = if let Some(s) = raw.strip_prefix("git@") {
-        s.split_once(':')?
-    } else {
-        raw.strip_prefix("ssh://git@")?.split_once('/')?
-    };
-    if !["github.com", "gitlab.com", "bitbucket.org"].contains(&host) {
-        return None;
-    }
-    let url = format!("https://{host}/{path}");
-    https(&url)?;
-    Some(url)
-}
-
 pub fn git() -> Result<PathBuf> {
     let p = platform::find_tool("git").map_err(Error::run)?;
     #[cfg(windows)]
@@ -179,10 +162,6 @@ pub fn repo_config(path: &Path) -> Result<Option<PathBuf>> {
     } else {
         Ok(None)
     }
-}
-
-pub fn discover(path: &Path, program: &Path) -> Result<Option<String>> {
-    Ok(origin(path, program)?.as_deref().and_then(portable_origin))
 }
 
 // Keep the raw value in memory only. Callers must validate it before display.

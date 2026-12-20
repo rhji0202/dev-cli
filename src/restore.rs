@@ -74,7 +74,7 @@ fn restore_one(
     let Some(url) = &p.remote else {
         return Ok((
             "skipped",
-            "복제 정보 없음. 기존 PC에서 sync export로 origin을 확인하세요.".into(),
+            "복제 정보 없음. projects.toml의 remote에 HTTPS 저장소 주소를 지정하세요.".into(),
         ));
     };
     let config = catalog::config_dir()?;

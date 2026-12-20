@@ -89,7 +89,7 @@ fn temp() -> (TempDir, PathBuf) {
 }
 
 #[test]
-fn two_computers_origin_export_bootstrap_and_repair() {
+fn two_computers_bootstrap_from_shared_list_and_repair() {
     let (_tmp, base) = temp();
     let pc = Pc::new(&base, "one");
     pc.init();
@@ -124,27 +124,10 @@ fn two_computers_origin_export_bootstrap_and_repair() {
     let src = mirror.join("github.com/example/widget.git");
     fs::create_dir_all(src.parent().unwrap()).unwrap();
     git(&work, &["clone", "--bare", "--no-hardlinks", ".", s(&src)]);
-    let original = pc.config_text();
+    // A shared list exported by an earlier version stays usable with bootstrap.
     let bundle = base.join("공유").join("projects.toml");
-    let export = ["sync", "export", s(&bundle)];
-    assert!(pc.run(&export, 0).contains("복제 정보 1개"));
-    assert!(!bundle.parent().unwrap().exists());
-    pc.run(&["sync", "export", s(&bundle), "--apply"], 0);
-    let text = read(&bundle);
-    assert!(
-        text.contains(URL)
-            && !text.contains("private comment")
-            && !text.contains("장치 전용")
-            && !text.contains(s(&base))
-    );
-    assert!(
-        pc.run(
-            &["sync", "export", s(bundle.parent().unwrap()), "--apply"],
-            0
-        )
-        .contains("skipped")
-    );
-    assert_eq!(pc.config_text(), original);
+    fs::create_dir(bundle.parent().unwrap()).unwrap();
+    fs::write(&bundle, format!("version = 1\n\n[projects.team]\nkind = \"workspace\"\npath = \"src/widget/team.code-workspace\"\n\n[projects.widget]\nremote = \"{URL}\"\nkind = \"repo\"\npath = \"src/widget\"\naliases = [\"wd\"]\ntools = [\"git\"]\n")).unwrap();
     let next = Pc::new(&base, "two");
     let editor = base.join(format!("code{}", std::env::consts::EXE_SUFFIX));
     fs::copy(BIN, &editor).unwrap();
@@ -183,7 +166,7 @@ fn two_computers_origin_export_bootstrap_and_repair() {
     let third = Pc::new(&base, "repair");
     third.init();
     fs::remove_dir(&third.root).unwrap();
-    third.run(&["sync", "import", s(&bundle), "--apply"], 0);
+    third.set(&read(&bundle));
     let args = [
         "doctor",
         "wd",
@@ -223,7 +206,7 @@ fn two_computers_origin_export_bootstrap_and_repair() {
 }
 
 #[test]
-fn conflict_rejection_redaction_and_incremental_import() {
+fn conflict_rejection_and_incremental_bootstrap_merge() {
     let (_tmp, base) = temp();
     let pc = Pc::new(&base, "home");
     pc.init();
@@ -236,13 +219,21 @@ fn conflict_rejection_redaction_and_incremental_import() {
         shared.trim_start_matches('\u{feff}')
     );
     fs::write(&file, &incoming).unwrap();
-    pc.run(&["sync", "import", s(&file), "--dry-run"], 0);
+    // Existing checkouts are kept, so bootstrap only merges the list.
+    for dir in ["keep", "other"] {
+        let repo = pc.root.join(dir);
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+    }
+    let merge = ["bootstrap", "--from", s(&file)];
+    pc.run(&merge, 0);
     assert_eq!(pc.config_text(), before);
-    pc.run(&["sync", "import", s(&file), "--apply"], 0);
+    let apply = ["bootstrap", "--from", s(&file), "--apply"];
+    pc.run(&apply, 0);
     let merged = pc.config_text();
     assert!(merged.0.starts_with(shared) && merged.0.contains(URL));
     assert_eq!(merged.1, before.1);
-    pc.run(&["sync", "import", s(&file), "--apply"], 0);
+    pc.run(&apply, 0);
     assert_eq!(pc.config_text(), merged);
     for bad in [
         incoming.replace("path='keep'", "path='changed'"),
@@ -256,30 +247,9 @@ fn conflict_rejection_redaction_and_incremental_import() {
         "version=1\nunknown='secret-sentinel'\n".into(),
     ] {
         fs::write(&file, bad).unwrap();
-        let msg = pc.run(&["sync", "import", s(&file), "--apply"], 2);
+        let msg = pc.run(&apply, 2);
         assert!(!msg.contains("secret-sentinel"));
         assert_eq!(pc.config_text(), merged);
-    }
-    fs::write(&file, "existing bundle").unwrap();
-    pc.run(&["sync", "export", s(&file), "--apply"], 1);
-    assert_eq!(read(&file), "existing bundle");
-    pc.run(&["sync", "export", s(&file), "--apply", "--dry-run"], 2);
-    let repo = pc.root.join("bad");
-    fs::create_dir(&repo).unwrap();
-    git(&repo, &["init", "-q"]);
-    pc.set("version=1\n[projects.b]\nkind='repo'\npath='bad'\n");
-    for url in [
-        "https://secret-sentinel@host.example/team/r",
-        "https://host.example/team/r#secret-sentinel",
-        "../secret-sentinel",
-        "ext::secret-sentinel",
-    ] {
-        git(&repo, &["config", "remote.origin.url", url]);
-        let out = base.join("redacted.toml");
-        let msg = pc.run(&["sync", "export", s(&out), "--apply"], 0);
-        assert!(!msg.contains("secret-sentinel"));
-        let body = read(&out);
-        assert!(!body.contains("remote") && !body.contains("secret-sentinel"));
     }
 }
 
@@ -342,7 +312,6 @@ fn writes_refuse_linked_paths_and_external_overrides() {
     ));
     let args = ["clone", "--mirror-dir", s(&outside), "--apply"];
     assert!(pc.run(&args, 1).contains("연결 경로"));
-    pc.run(&["sync", "export", s(&link.join("file")), "--apply"], 1);
     let local = pc.config_text().1;
     fs::write(
         pc.config.join("local.toml"),
@@ -364,35 +333,6 @@ fn writes_refuse_linked_paths_and_external_overrides() {
         1,
     );
     assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
-}
-
-#[test]
-fn export_worktree_uses_only_one_local_origin() {
-    let (_tmp, base) = temp();
-    let pc = Pc::new(&base, "worktrees");
-    pc.init();
-    let main = pc.root.join("main");
-    fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q"]);
-    git(&main, &["commit", "--allow-empty", "-qm", "base"]);
-    git(&main, &["worktree", "add", "-qb", "second", "../second"]);
-    pc.set("version=1\n[projects.w]\nkind='repo'\npath='second'\n");
-    let preview = base.join("planned.toml");
-    let export = ["sync", "export", s(&preview)];
-    assert!(pc.run(&export, 0).contains("복제 정보 0개"));
-    git(&main, &["remote", "add", "origin", URL]);
-    assert!(pc.run(&export, 0).contains("복제 정보 1개"));
-    git(
-        &main,
-        &[
-            "config",
-            "--add",
-            "remote.origin.url",
-            "https://host.example/team/other.git",
-        ],
-    );
-    assert!(pc.run(&export, 0).contains("복제 정보 0개"));
-    assert!(!preview.exists());
 }
 
 #[test]

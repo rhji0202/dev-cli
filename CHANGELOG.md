@@ -1,5 +1,9 @@
 # 변경 기록
 
+## 다음 버전
+
+- 최상위 `dev sync` 명령(`export`, `import`)을 제거했습니다. 새 PC로 옮길 때는 `projects.toml`을 복사해 `dev bootstrap --from <파일>`을 사용합니다. 이전에 내보낸 파일과 기존 설정 파일은 그대로 읽습니다. `dev git sync`는 유지됩니다.
+
 ## 1.2.0
 
 - 한 저장소(모노레포)의 하위 앱을 이름 있는 서버로 추가합니다. `dev config <서버> set --project <프로젝트> … --cwd <하위 폴더>`로 등록하고 `dev up`, `down`, `restart`, `logs`, `env`, `workspace`에서 프로젝트처럼 씁니다. 프로젝트당 여러 서버를 둘 수 있으며 `dev ps`와 대시보드에 표시됩니다.

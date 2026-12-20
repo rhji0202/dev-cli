@@ -32,22 +32,6 @@ pub struct RestoreOptions {
 }
 
 #[derive(Subcommand)]
-pub enum Sync {
-    /// 공통 목록과 확인한 origin을 새 파일에 저장합니다
-    Export {
-        path: PathBuf,
-        #[command(flatten)]
-        mode: Mode,
-    },
-    /// 새 프로젝트 또는 누락된 remote를 추가합니다
-    Import {
-        path: PathBuf,
-        #[command(flatten)]
-        mode: Mode,
-    },
-}
-
-#[derive(Subcommand)]
 pub enum Backup {
     /// 설정 스냅샷 저장을 미리 보거나 적용합니다
     Create {
@@ -217,11 +201,6 @@ pub enum Commands {
         /// 앱을 실행하지 않고 요청만 표시합니다
         #[arg(long)]
         dry_run: bool,
-    },
-    /// 지정한 파일 또는 폴더로 공통 목록을 옮깁니다
-    Sync {
-        #[command(subcommand)]
-        command: Sync,
     },
     /// 누락된 저장소를 복제합니다 (이름 생략 시 전체)
     Clone {
