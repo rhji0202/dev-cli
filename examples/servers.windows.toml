@@ -4,3 +4,12 @@ program = 'C:\Program Files\nodejs\node.exe'
 args = ["server.js", "--port", "4200"]
 cwd = "웹 앱"
 port = 4200
+
+# 같은 저장소의 다른 하위 앱은 이름 있는 서버로 추가합니다. cwd는 project 기준입니다.
+[servers.widget-admin]
+project = "widget"
+program = 'C:\Program Files\nodejs\node.exe'
+args = ["admin/server.js"]
+cwd = "admin"
+port = 5173
+startup_timeout = 60

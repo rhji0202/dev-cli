@@ -19,9 +19,25 @@ dev down demo
 
 자동 감지가 맞지 않으면 `dev config demo set --help`에서 실행 프로그램, 작업 폴더, 인자와 예상 포트 지정 방법을 확인하세요. 설정은 장치의 `servers.toml`에 저장되고 다음 시작이나 재시작 때 적용됩니다. 예상 포트는 서버가 실제로 열도록 프로젝트에서도 지정하세요. [Windows 예시](../examples/servers.windows.toml) · [macOS 예시](../examples/servers.macos.toml)
 
-환경 변수가 필요하면 터미널에서 `dev env set demo API_TOKEN`을 실행하고 숨김 입력란에 값을 입력하세요. 값은 사용자 설정 폴더의 **평문 `env.toml`**에 저장되므로 사용자만 접근할 수 있는 폴더를 쓰세요. `dev env list demo`로 등록한 키를 확인한 뒤 `dev restart demo`로 서버에 적용합니다.
+`dev up`은 예상 포트가 열릴 때까지 기본 20초를 기다립니다. 기동이 느린 서버는 `--startup-timeout 60`처럼 1~3600초로 늘리세요.
 
-여러 서버를 함께 시작하려면 등록한 프로젝트 두 개를 `dev workspace create web demo api`처럼 그룹으로 묶으세요. `dev workspace up web`으로 시작하고 `dev workspace status web`으로 상태를 봅니다. `dev workspace down web`은 그 그룹이 시작한 서버만 종료합니다.
+### 한 저장소의 여러 서버 (모노레포)
+
+저장소는 한 번만 등록하고, 하위 앱마다 이름 있는 서버를 추가하세요. 서버 이름은 등록된 프로젝트 이름이나 별칭과 겹치지 않아야 하며, `--cwd`는 그 프로젝트 기준의 상대 경로입니다.
+
+```sh
+dev add C:\Example\demo
+dev config demo-api set --project demo --program uv --arg run --arg uvicorn --arg app:app --arg=--port=8080 --cwd api --port 8080 --startup-timeout 60
+dev config demo-web set --project demo --program node --arg server.js --cwd web --port 4200
+dev up demo-api
+dev logs demo-web
+```
+
+추가 서버는 `dev up`, `down`, `restart`, `logs`, `env`, `config`, `workspace`에서 프로젝트와 같은 방식으로 쓰며 `dev ps`와 대시보드에도 표시됩니다. `dev config demo-api unset`은 추가 서버를 삭제합니다.
+
+환경 변수가 필요하면 터미널에서 `dev env set demo API_TOKEN`을 실행하고 숨김 입력란에 값을 입력하세요. 값은 사용자 설정 폴더의 **평문 `env.toml`**에 저장되므로 사용자만 접근할 수 있는 폴더를 쓰세요. `dev env list demo`로 등록한 키를 확인한 뒤 `dev restart demo`로 서버에 적용합니다. 환경 변수가 있는 서버의 출력도 로그에 저장되며, 8바이트 이상인 값은 줄 단위로 `********`로 가려집니다. 더 짧은 값은 가려지지 않습니다.
+
+여러 서버를 함께 시작하려면 등록한 프로젝트나 추가 서버를 `dev workspace create web demo-api demo-web`처럼 그룹으로 묶으세요. `dev workspace up web`으로 시작하고 `dev workspace status web`으로 상태를 봅니다. `dev workspace down web`은 그 그룹이 시작한 서버만 종료합니다.
 
 ## GitHub에서 PR 확인하기
 

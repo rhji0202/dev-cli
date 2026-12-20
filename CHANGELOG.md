@@ -1,5 +1,11 @@
 # 변경 기록
 
+## 1.2.0
+
+- 한 저장소(모노레포)의 하위 앱을 이름 있는 서버로 추가합니다. `dev config <서버> set --project <프로젝트> … --cwd <하위 폴더>`로 등록하고 `dev up`, `down`, `restart`, `logs`, `env`, `workspace`에서 프로젝트처럼 씁니다. 프로젝트당 여러 서버를 둘 수 있으며 `dev ps`와 대시보드에 표시됩니다.
+- 서버별 기동 대기 시간 `startup_timeout`(`--startup-timeout`, 1~3600초, 기본 20초)을 지정합니다.
+- 장치 환경 변수가 있는 서버의 출력도 로그에 저장합니다. 8바이트 이상인 환경 변수 값은 줄 단위로 `********`로 가린 뒤 기록합니다.
+
 ## 1.1.0
 
 - 공개 저장소 기준으로 배포합니다. `irm …/install.ps1 | iex`(Windows)와 `curl -fsSL …/install.sh | sh`(macOS) 한 줄로 GitHub 계정이나 `gh` 없이 설치합니다. 스크립트는 사용자 폴더에 설치하고 사용자 PATH에 한 번만 추가합니다. 기존 설치는 덮어쓰지 않고 `dev update apply`를 실행합니다.

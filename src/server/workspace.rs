@@ -95,11 +95,11 @@ pub fn run(command: Workspace) -> Result<()> {
             };
             let mut members = Vec::new();
             for project in projects {
-                let (key, _) = catalog.lookup(&project)?;
-                if members.iter().any(|p| p == key) {
+                let key = plan::find(&catalog, &dir, &project)?;
+                if members.contains(&key) {
                     return Err(Error::config(format!("중복 프로젝트: {key}")));
                 }
-                members.push(key.to_owned());
+                members.push(key);
             }
             if let Some(previous) = groups.get(&name) {
                 allow_removal(
@@ -227,7 +227,7 @@ fn manage(
         if !active {
             target.check_orphan()?;
         }
-        if !catalog.projects.contains_key(name) {
+        if plan::find(catalog, dir, name).ok().as_ref() != Some(name) {
             return Err(Error::config(format!(
                 "그룹 멤버가 등록 해제되었습니다: {name}"
             )));

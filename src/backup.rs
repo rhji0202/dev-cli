@@ -162,6 +162,7 @@ impl Archive {
                 args: Vec<String>,
                 cwd: Option<String>,
                 port: Option<u16>,
+                startup_timeout: Option<u16>,
             }
             let servers: Servers = parse(text)?;
             for (key, entry) in &servers.servers {
@@ -170,6 +171,9 @@ impl Archive {
                     || entry.args != ["run", "dev"]
                     || entry.cwd.as_deref().is_some_and(|p| p != ".")
                     || entry.port == Some(0)
+                    || entry
+                        .startup_timeout
+                        .is_some_and(|s| !(1..=3600).contains(&s))
                 {
                     return Err(Error::config(
                         "실행 설정의 임의 프로그램·인자·경로는 백업할 수 없습니다.",
@@ -187,7 +191,8 @@ impl Archive {
                     || !names.insert(name.to_lowercase())
                     || members.is_empty()
                     || members.iter().any(|m| {
-                        catalog.owner(m) != Some(m.as_str()) || !unique.insert(m.to_lowercase())
+                        // Members that are not catalog names are named servers.
+                        catalog.owner(m).is_some_and(|o| o != m) || !unique.insert(m.to_lowercase())
                     })
                 {
                     return Err(Error::config("그룹 이름 또는 멤버 오류"));

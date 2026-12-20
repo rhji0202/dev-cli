@@ -5,10 +5,13 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
+
+const STARTUP: u64 = 20;
+const FILE: &str = "servers.toml";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,11 +23,13 @@ struct Settings {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
+    project: Option<String>,
     program: String,
     #[serde(default)]
     args: Vec<String>,
     cwd: Option<PathBuf>,
     port: Option<u16>,
+    startup_timeout: Option<u16>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -33,6 +38,7 @@ pub(super) struct Plan {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub port: Option<u16>,
+    pub startup: u64,
     pub auto: bool,
 }
 
@@ -87,19 +93,42 @@ fn inferred(dir: &Path) -> Result<Entry> {
         )));
     }
     Ok(Entry {
+        project: None,
         program: manager.into(),
         args: vec!["run".into(), "dev".into()],
         cwd: None,
         port: None,
+        startup_timeout: None,
     })
 }
 
-fn configured(catalog: &Catalog, name: &str, text: Option<&str>) -> Result<Option<Entry>> {
-    let Some(text) = text else { return Ok(None) };
-    let mut settings: Settings = toml::from_str(text.trim_start_matches('\u{feff}'))
+fn parse(text: Option<&str>) -> Result<BTreeMap<String, Entry>> {
+    let Some(text) = text else {
+        return Ok(BTreeMap::new());
+    };
+    let settings: Settings = toml::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|_| Error::config("servers.toml 형식과 필드를 확인하세요."))?;
+    let mut keys = BTreeSet::new();
     if settings
         .servers
+        .keys()
+        .any(|k| !keys.insert(k.to_lowercase()))
+    {
+        return Err(Error::config(
+            "servers.toml에 대소문자만 다른 서버 이름이 있습니다.",
+        ));
+    }
+    Ok(settings.servers)
+}
+
+// A server is a project's default server or a named server with a `project` field.
+fn configured(
+    catalog: &Catalog,
+    name: &str,
+    text: Option<&str>,
+) -> Result<(String, Option<Entry>)> {
+    let mut servers = parse(text)?;
+    if servers
         .keys()
         .any(|key| key != name && catalog.owner(key) == Some(name))
     {
@@ -107,17 +136,53 @@ fn configured(catalog: &Catalog, name: &str, text: Option<&str>) -> Result<Optio
             "servers.toml의 테이블 키에는 정식 이름 {name}을 사용하세요."
         )));
     }
-    Ok(settings.servers.remove(name))
+    let entry = servers.remove(name);
+    let default = catalog.owner(name) == Some(name);
+    let project = match entry.as_ref().and_then(|e| e.project.as_deref()) {
+        Some(p) if catalog.owner(p) != Some(p) || (default && p != name) => {
+            return Err(Error::config(format!(
+                "servers.toml {name}의 project에는 다른 등록 프로젝트의 정식 이름을 지정하세요."
+            )));
+        }
+        Some(p) => p.to_owned(),
+        None if default => name.to_owned(),
+        None if entry.is_some() => {
+            return Err(Error::config(format!(
+                "servers.toml {name}에 소속 project를 지정하세요."
+            )));
+        }
+        None => catalog.lookup(name).map(|(key, _)| key.to_owned())?,
+    };
+    Ok((project, entry))
+}
+
+/// Resolves a project name or alias, or a named server, to its canonical server name.
+pub fn find(catalog: &Catalog, dir: &Path, value: &str) -> Result<String> {
+    match catalog.lookup(value) {
+        Ok((key, _)) => Ok(key.to_owned()),
+        Err(e) => parse(storage::device_text(dir, FILE)?.as_deref())?
+            .into_iter()
+            .find(|(key, entry)| {
+                entry.project.is_some() && key.to_lowercase() == value.to_lowercase()
+            })
+            .map(|(key, _)| key)
+            .ok_or(e),
+    }
+}
+
+/// Named servers as (server, project), excluding project default servers.
+pub(super) fn named(catalog: &Catalog, dir: &Path) -> Result<Vec<(String, String)>> {
+    Ok(parse(storage::device_text(dir, FILE)?.as_deref())?
+        .into_iter()
+        .filter(|(key, _)| catalog.owner(key).is_none())
+        .filter_map(|(key, entry)| Some((key, entry.project?)))
+        .collect())
 }
 
 pub(super) fn resolve(catalog: &Catalog, name: &str, dir: &Path) -> Result<Plan> {
-    let text = storage::device_text(dir, "servers.toml")?;
-    resolve_entry(
-        catalog,
-        name,
-        dir,
-        configured(catalog, name, text.as_deref())?,
-    )
+    let text = storage::device_text(dir, FILE)?;
+    let (project, entry) = configured(catalog, name, text.as_deref())?;
+    resolve_entry(catalog, &project, dir, entry)
 }
 
 fn resolve_entry(
@@ -147,9 +212,14 @@ fn resolve_entry(
     };
     catalog::check_editor(&entry.program)
         .map_err(|_| Error::config("program에 프로그램 이름 또는 절대 경로를 지정하세요."))?;
-    if entry.port == Some(0) || entry.args.iter().any(|s| s.contains('\0')) {
+    if entry.port == Some(0)
+        || entry.args.iter().any(|s| s.contains('\0'))
+        || entry
+            .startup_timeout
+            .is_some_and(|s| !(1..=3600).contains(&s))
+    {
         return Err(Error::config(
-            "servers.toml의 port(1~65535)와 args를 확인하세요.",
+            "servers.toml의 port(1~65535), startup_timeout(1~3600초)과 args를 확인하세요.",
         ));
     }
     let cwd = entry
@@ -189,6 +259,7 @@ fn resolve_entry(
         args: entry.args,
         cwd,
         port: entry.port,
+        startup: entry.startup_timeout.map_or(STARTUP, u64::from),
         auto,
     })
 }
@@ -203,31 +274,52 @@ pub fn config(name: String, command: Option<crate::cli::Config>) -> Result<()> {
     );
     let dir = catalog::config_dir()?;
     let (catalog, _lock) = storage::device_catalog(&dir, write)?;
-    let (name, project) = catalog.lookup(&name)?;
-    let original = storage::device_text(&dir, "servers.toml")?;
-    let old = configured(&catalog, name, original.as_deref())?;
+    let name = match find(&catalog, &dir, &name) {
+        Ok(name) => name,
+        Err(_)
+            if matches!(
+                command,
+                Config::Set {
+                    project: Some(_),
+                    ..
+                }
+            ) =>
+        {
+            name
+        }
+        Err(e) => return Err(e),
+    };
+    let original = storage::device_text(&dir, FILE)?;
     if matches!(command, Config::Show) {
+        let (project, old) = configured(&catalog, &name, original.as_deref())?;
         println!(
-            "{name} ({})  {}\n출처: {}",
-            project.kind,
-            catalog.path(name).display(),
+            "{name}{} ({})  {}\n출처: {}",
+            if project == name {
+                String::new()
+            } else {
+                format!(" [프로젝트 {project}]")
+            },
+            catalog.projects[&project].kind,
+            catalog.path(&project).display(),
             if old.is_some() {
                 "servers.toml"
             } else {
                 "자동 감지"
             }
         );
-        let plan = resolve_entry(&catalog, name, &dir, old)?;
+        let plan = resolve_entry(&catalog, &project, &dir, old)?;
         println!(
-            "program: {}\nargs: {:?}\ncwd: {}\nport: {}",
+            "program: {}\nargs: {:?}\ncwd: {}\nport: {}\nstartup_timeout: {}초",
             plan.program.display(),
             plan.args,
             plan.cwd.display(),
             plan.port
-                .map_or_else(|| "자동 조회".into(), |p| p.to_string())
+                .map_or_else(|| "자동 조회".into(), |p| p.to_string()),
+            plan.startup
         );
         return Ok(());
     }
+    let default = catalog.owner(&name) == Some(name.as_str());
     let original = original.unwrap_or_default();
     let mut doc = original
         .trim_start_matches('\u{feff}')
@@ -236,20 +328,43 @@ pub fn config(name: String, command: Option<crate::cli::Config>) -> Result<()> {
     let servers = edit::table(&mut doc, "servers")?;
     match command {
         Config::Set {
+            project,
             program,
             args,
             cwd,
             port,
+            startup_timeout,
             ..
         } => {
+            if !catalog::valid_name(&name) {
+                return Err(Error::config(format!("잘못된 서버 이름: {name:?}")));
+            }
+            let owner = match project {
+                Some(p) => catalog.lookup(&p)?.0.to_owned(),
+                None if default => name.clone(),
+                None => parse(Some(&original))?
+                    .remove(&name)
+                    .and_then(|e| e.project)
+                    .ok_or_else(|| Error::config("--project로 소속 프로젝트를 지정하세요."))?,
+            };
+            if default && owner != name {
+                return Err(Error::config(
+                    "프로젝트 이름과 같은 서버는 그 프로젝트에 속합니다. 다른 서버 이름을 사용하세요.",
+                ));
+            }
             let entry = Entry {
+                project: (!default).then(|| owner.clone()),
                 program,
                 args,
                 cwd,
                 port,
+                startup_timeout,
             };
-            resolve_entry(&catalog, name, &dir, Some(entry.clone()))?;
+            resolve_entry(&catalog, &owner, &dir, Some(entry.clone()))?;
             let mut table = Table::new();
+            if let Some(project) = entry.project {
+                table.insert("project", value(project));
+            }
             table.insert("program", value(entry.program));
             table.insert("args", value(entry.args.iter().collect::<Array>()));
             if let Some(cwd) = entry.cwd {
@@ -264,17 +379,22 @@ pub fn config(name: String, command: Option<crate::cli::Config>) -> Result<()> {
             if let Some(port) = port {
                 table.insert("port", value(i64::from(port)));
             }
-            servers.insert(name, Item::Table(table));
+            if let Some(seconds) = startup_timeout {
+                table.insert("startup_timeout", value(i64::from(seconds)));
+            }
+            servers.insert(&name, Item::Table(table));
         }
         Config::Unset { .. } => {
-            if servers.remove(name).is_none() {
+            if servers.remove(&name).is_none() {
                 return Err(Error::config("해제할 장치 설정이 없습니다."));
             }
         }
         Config::Show => unreachable!(),
     }
     let rendered = edit::render(&doc, &original);
-    configured(&catalog, name, Some(&rendered))?;
+    if default || parse(Some(&rendered))?.contains_key(&name) {
+        configured(&catalog, &name, Some(&rendered))?;
+    }
     if write {
         storage::save_device(&dir, "servers.toml", &rendered)?;
     }
