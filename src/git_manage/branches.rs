@@ -51,15 +51,16 @@ pub fn run(command: Branch) -> Result<()> {
                 return Err(Error::run("로컬 브랜치가 없습니다."));
             }
             unused(&repo, name)?;
+            // On a detached HEAD, a branch merged into HEAD may hold the only ref to its commits.
+            if !predicate(
+                repo.command().args(["symbolic-ref", "--quiet", "HEAD"]),
+                "HEAD 확인",
+            )? {
+                return Err(Error::run(
+                    "[보호] detached HEAD의 커밋을 먼저 브랜치로 보존하세요.",
+                ));
+            }
             if matches!(command, Branch::Switch(_)) {
-                if !predicate(
-                    repo.command().args(["symbolic-ref", "--quiet", "HEAD"]),
-                    "HEAD 확인",
-                )? {
-                    return Err(Error::run(
-                        "[보호] detached HEAD의 커밋을 먼저 브랜치로 보존하세요.",
-                    ));
-                }
                 cmd.args(["switch", "--no-guess", "--no-overwrite-ignore", "--", name]);
                 "브랜치 전환"
             } else {
