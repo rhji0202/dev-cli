@@ -153,6 +153,7 @@ mod os {
     }
     impl Drop for Tree {
         fn drop(&mut self) {
+            lineage::terminate(std::process::id());
             // Our own new session's process group cannot be recycled while we are in it.
             unsafe {
                 libc::kill(0, libc::SIGKILL);
@@ -162,6 +163,104 @@ mod os {
     pub fn contains(_: &str, leader: u32, pid: u32) -> bool {
         i32::try_from(pid)
             .is_ok_and(|pid| pid > 0 && unsafe { libc::getpgid(pid) } as u32 == leader)
+            || lineage::descends(leader, pid)
+    }
+    // Spawners such as `setsid` move descendants out of our group, so macOS follows parent links.
+    // A descendant whose parent exited before teardown is adopted by launchd and is not found.
+    #[cfg(target_os = "macos")]
+    mod lineage {
+        use std::{collections::BTreeSet, mem::MaybeUninit};
+
+        fn parent(pid: i32) -> Option<i32> {
+            let mut info = MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
+            let size = size_of::<libc::proc_bsdshortinfo>() as i32;
+            let read = unsafe {
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDT_SHORTBSDINFO,
+                    0,
+                    info.as_mut_ptr().cast(),
+                    size,
+                )
+            };
+            (read == size).then(|| unsafe { info.assume_init() }.pbsi_ppid as i32)
+        }
+        pub fn descends(root: u32, pid: u32) -> bool {
+            let (Ok(root), Ok(mut pid)) = (i32::try_from(root), i32::try_from(pid)) else {
+                return false;
+            };
+            for _ in 0..256 {
+                match parent(pid) {
+                    Some(p) if p == root => return true,
+                    Some(p) if p > 1 => pid = p,
+                    _ => return false,
+                }
+            }
+            false
+        }
+        fn descendants(root: i32) -> BTreeSet<i32> {
+            let mut pids = vec![0i32; 4096];
+            loop {
+                let bytes = (pids.len() * size_of::<i32>()) as i32;
+                let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+                let Ok(count) = usize::try_from(count) else {
+                    return BTreeSet::new();
+                };
+                if count < pids.len() {
+                    pids.truncate(count);
+                    break;
+                }
+                pids.resize(pids.len() * 2, 0);
+            }
+            let links: Vec<_> = pids
+                .into_iter()
+                .filter_map(|pid| Some((pid, parent(pid)?)))
+                .collect();
+            let mut found = BTreeSet::new();
+            let mut frontier = vec![root];
+            while let Some(next) = frontier.pop() {
+                for &(pid, parent) in &links {
+                    if parent == next && pid != root && found.insert(pid) {
+                        frontier.push(pid);
+                    }
+                }
+            }
+            found
+        }
+        pub fn terminate(root: u32) {
+            let Ok(root) = i32::try_from(root) else {
+                return;
+            };
+            // A stopped process can neither fork nor exit, so its children keep their parent link.
+            let mut stopped = BTreeSet::new();
+            for _ in 0..64 {
+                let fresh: Vec<_> = descendants(root).difference(&stopped).copied().collect();
+                if fresh.is_empty() {
+                    break;
+                }
+                for pid in fresh {
+                    unsafe { libc::kill(pid, libc::SIGSTOP) };
+                    stopped.insert(pid);
+                }
+            }
+            // A PID recycled by an unrelated process between listing and stopping is resumed.
+            let tree = descendants(root);
+            for pid in stopped {
+                let signal = if tree.contains(&pid) {
+                    libc::SIGKILL
+                } else {
+                    libc::SIGCONT
+                };
+                unsafe { libc::kill(pid, signal) };
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    mod lineage {
+        pub fn descends(_: u32, _: u32) -> bool {
+            false
+        }
+        pub fn terminate(_: u32) {}
     }
     pub fn group_remains(pid: u32) -> bool {
         let Ok(group) = i32::try_from(pid) else {
