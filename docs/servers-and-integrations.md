@@ -1,0 +1,41 @@
+# 개발 서버와 외부 도구 연동
+
+## 서버 시작과 종료
+
+아래의 `demo`는 등록한 프로젝트 이름입니다. 해당 프로젝트에서 사용하는 런타임, 패키지 관리자와 의존성을 먼저 준비하세요. Node 저장소에 `scripts.dev`가 있으면 패키지 관리자 설정과 잠금 파일에서 실행 명령을 찾습니다.
+
+```sh
+dev config demo
+dev up demo --dry-run
+dev up demo
+dev ps
+dev logs demo --tail 30
+dev down demo
+```
+
+`dev config demo`에서 실행할 프로그램과 작업 폴더를 확인하세요. `dev ports`는 실제 TCP 리스너와 소유 프로세스를, `dev dashboard --once`는 프로젝트별 Git·서버·포트 상태를 보여 줍니다. 서버는 포그라운드 모드로 실행해야 CLI가 실행 그룹을 추적하고 종료할 수 있습니다.
+
+## 장치별 실행 설정
+
+자동 감지가 맞지 않으면 `dev config demo set --help`에서 실행 프로그램, 작업 폴더, 인자와 예상 포트 지정 방법을 확인하세요. 설정은 장치의 `servers.toml`에 저장되고 다음 시작이나 재시작 때 적용됩니다. 예상 포트는 서버가 실제로 열도록 프로젝트에서도 지정하세요. [Windows 예시](../examples/servers.windows.toml) · [macOS 예시](../examples/servers.macos.toml)
+
+환경 변수가 필요하면 터미널에서 `dev env set demo API_TOKEN`을 실행하고 숨김 입력란에 값을 입력하세요. 값은 사용자 설정 폴더의 **평문 `env.toml`**에 저장되므로 사용자만 접근할 수 있는 폴더를 쓰세요. `dev env list demo`로 등록한 키를 확인한 뒤 `dev restart demo`로 서버에 적용합니다.
+
+여러 서버를 함께 시작하려면 등록한 프로젝트 두 개를 `dev workspace create web demo api`처럼 그룹으로 묶으세요. `dev workspace up web`으로 시작하고 `dev workspace status web`으로 상태를 봅니다. `dev workspace down web`은 그 그룹이 시작한 서버만 종료합니다.
+
+## GitHub에서 PR 확인하기
+
+Git과 GitHub CLI(`gh`)가 PATH에 있고 github.com 계정이 인증돼 있어야 합니다. 대상은 등록된 로컬 저장소의 github.com origin으로 정해집니다.
+
+```sh
+dev gh doctor
+dev gh prs demo
+```
+
+목록에서 확인한 PR 번호가 12라면 `dev gh checks demo 12`로 검사 상태를 봅니다. GitHub 조회 명령은 읽기 전용이며 `--json`을 지원합니다.
+
+## Orca 작업 공간 열기
+
+Orca CLI가 PATH에 있고 로컬 Orca가 실행 중이어야 합니다. `dev orca doctor`로 연결을 점검한 뒤 `dev orca workspaces demo`에서 작업 공간을 찾으세요.
+
+목록에 `main` 브랜치가 있으면 `dev orca activate demo main`으로 대상을 미리 보고 `--apply`를 붙여 활성화를 요청합니다. 등록 후보가 여럿이면 `--repo-id`로 등록을 지정하고, 브랜치 이름이 겹치면 작업 공간 ID를 사용하세요.
