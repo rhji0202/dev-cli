@@ -1,5 +1,8 @@
 // A running supervisor owns the containment boundary. CLI clients never signal a stored PID.
-use std::{io, process::Command};
+use std::{
+    io,
+    process::{Child, Command},
+};
 #[cfg(windows)]
 mod os {
     use super::*;
@@ -12,16 +15,17 @@ mod os {
     };
     use windows_sys::Win32::{
         Foundation::{
-            ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-            SetHandleInformation,
+            ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+            INVALID_HANDLE_VALUE, SetHandleInformation,
         },
         System::{
             Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
             JobObjects::*,
             SystemServices::JOB_OBJECT_QUERY,
             Threading::{
-                CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess, OpenProcess,
-                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+                CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+                GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
             },
         },
     };
@@ -39,7 +43,7 @@ mod os {
             Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
         }
     }
-    pub fn detach(cmd: &mut Command) -> io::Result<()> {
+    pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
         // Redirecting the child's stdio alone still passes inheritable copies of the
         // caller's pipe handles. A pipeline collecting "dev up" would never see EOF.
         for stdio in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
@@ -51,8 +55,17 @@ mod os {
                 return Err(io::Error::last_os_error());
             }
         }
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-        Ok(())
+        // Leave the caller's job when it allows: agent, IDE and CI shells often kill theirs on exit.
+        let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+        match cmd
+            .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+            .spawn()
+        {
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                cmd.creation_flags(flags).spawn()
+            }
+            result => result,
+        }
     }
     pub struct Tree(OwnedHandle);
     impl Tree {
@@ -125,8 +138,8 @@ mod os {
 #[cfg(unix)]
 mod os {
     use super::*;
-    pub fn detach(_: &mut Command) -> io::Result<()> {
-        Ok(())
+    pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
+        cmd.spawn()
     }
     pub struct Tree;
     impl Tree {

@@ -337,6 +337,21 @@ fn removal_rejects_redirected_and_foreign_worktrees() {
 }
 
 #[test]
+fn branch_delete_refuses_detached_head() {
+    let lab = Lab::new();
+    lab.dev(&["branch", "create", "팀", "기능", "--apply"], 0);
+    lab.git(&lab.repo, &["switch", "기능"]);
+    lab.git(
+        &lab.repo,
+        &["commit", "--allow-empty", "-m", "only on 기능"],
+    );
+    lab.git(&lab.repo, &["switch", "--detach"]);
+    let out = lab.dev(&["branch", "delete", "팀", "기능", "--apply"], 1);
+    assert!(out.contains("detached HEAD"), "{out}");
+    assert!(lab.dev(&["branch", "list", "팀"], 0).contains("기능"));
+}
+
+#[test]
 fn branch_lifecycle_and_worktree_protection() {
     let lab = Lab::new();
     let run = |args: &[&str], code| lab.dev(args, code);

@@ -375,14 +375,11 @@ fn start(
     target.write("request", launch.id.as_bytes())?;
     let result = (|| {
         let mut cmd = Command::new(std::env::current_exe().map_err(error)?);
-        tree::detach(&mut cmd).map_err(error)?;
-        let mut supervisor = cmd
-            .arg("__supervise")
+        cmd.arg("__supervise")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(error)?;
+            .stderr(Stdio::null());
+        let mut supervisor = tree::spawn(&mut cmd).map_err(error)?;
         serde_json::to_writer(supervisor.stdin.take().unwrap(), &launch)
             .map_err(|_| Error::run("감시 프로세스에 실행 계획을 전달하지 못했습니다."))?;
         let deadline =

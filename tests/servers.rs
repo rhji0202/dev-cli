@@ -47,6 +47,22 @@ fn fixture_listener() {
     }
 }
 
+// Runs `dev up` from inside the caller's job, like an agent or IDE shell would.
+#[cfg(windows)]
+#[test]
+fn fixture_job_member() {
+    if std::env::var_os("DEV_CLI_FIXTURE_JOB_MEMBER").is_none() {
+        return;
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let up = Command::new(BIN)
+        .args(["up", "ta"])
+        .stdin(Stdio::null())
+        .output();
+    checked(up.unwrap(), true);
+}
+
 fn set_variable(f: &Fixture, project: &str, key: &str, value: &str) {
     let mut process = f
         .cmd()
@@ -713,4 +729,48 @@ fn npm_project_without_device_override() {
     assert!(f.run(&["ps"], true).contains(&format!("\t{}\t", f.port)));
     f.run(&["down", "ta"], true);
     assert_eq!(probe(f.port), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn server_survives_closing_the_callers_job() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{Foundation::CloseHandle, System::JobObjects::*};
+    let f = Fixture::new();
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    assert!(!job.is_null());
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    assert_ne!(
+        unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )
+        },
+        0
+    );
+    let mut member = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "fixture_job_member", "--nocapture"])
+        .env("DEV_CONFIG_DIR", &f.config)
+        .env(FLAG, f.port.to_string())
+        .env("DEV_CLI_FIXTURE_JOB_MEMBER", "1")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_ne!(
+        unsafe { AssignProcessToJobObject(job, member.as_raw_handle()) },
+        0
+    );
+    writeln!(member.stdin.take().unwrap()).unwrap();
+    assert!(member.wait().unwrap().success());
+    unsafe { CloseHandle(job) };
+    thread::sleep(Duration::from_secs(1));
+    assert!(
+        probe(f.port).is_some(),
+        "호출자의 Job을 닫자 서버가 함께 종료되었습니다"
+    );
 }
