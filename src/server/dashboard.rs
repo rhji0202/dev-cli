@@ -14,6 +14,34 @@ pub fn run(once: bool) -> Result<()> {
     loop {
         let catalog = Catalog::load()?;
         let states = overview(false);
+        let named = plan::named(&catalog, &dir).unwrap_or_default();
+        let server = |name: &str| {
+            let row = states
+                .as_ref()
+                .ok()
+                .and_then(|s| s.get(name))
+                .cloned()
+                .unwrap_or_default();
+            let (phase, ports) = if states.is_ok() {
+                (row.phase, row.ports)
+            } else {
+                ("unknown", "?".into())
+            };
+            let settings = match plan::resolve(&catalog, name, &dir) {
+                Ok(p) => format!(
+                    "{}{}",
+                    if p.auto {
+                        "자동 감지"
+                    } else {
+                        "servers.toml"
+                    },
+                    p.port
+                        .map_or_else(String::new, |port| format!(" · 예상 TCP {port}"))
+                ),
+                Err(_) => format!("설정 필요 · dev config {name:?}"),
+            };
+            format!("{phase}   TCP {ports}   {settings}")
+        };
         let pages = catalog.projects.len().div_ceil(PAGE).max(1);
         page = page.min(pages - 1);
         if interactive {
@@ -30,30 +58,6 @@ pub fn run(once: bool) -> Result<()> {
             .skip(page * PAGE)
             .take(if interactive { PAGE } else { usize::MAX })
         {
-            let row = states
-                .as_ref()
-                .ok()
-                .and_then(|s| s.get(name))
-                .cloned()
-                .unwrap_or_default();
-            let (phase, ports) = if states.is_ok() {
-                (row.phase, row.ports.as_str())
-            } else {
-                ("unknown", "?")
-            };
-            let settings = match plan::resolve(&catalog, name, &dir) {
-                Ok(p) => format!(
-                    "{}{}",
-                    if p.auto {
-                        "자동 감지"
-                    } else {
-                        "servers.toml"
-                    },
-                    p.port
-                        .map_or_else(String::new, |port| format!(" · 예상 TCP {port}"))
-                ),
-                Err(_) => format!("설정 필요 · dev config {name:?}"),
-            };
             let path = catalog.path(name);
             let git_status = match project.kind {
                 Kind::Workspace => "VS Code 작업 공간".into(),
@@ -63,7 +67,10 @@ pub fn run(once: bool) -> Result<()> {
                     Err(e) => e.clone(),
                 },
             };
-            println!("\n{name}   {phase}   TCP {ports}   {settings}\n  {git_status}");
+            println!("\n{name}   {}\n  {git_status}", server(name));
+            for (extra, _) in named.iter().filter(|(_, p)| p == name) {
+                println!("  서버 {extra}   {}", server(extra));
+            }
         }
         if !interactive {
             return Ok(());

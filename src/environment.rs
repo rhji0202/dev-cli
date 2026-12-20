@@ -70,8 +70,8 @@ pub fn run(command: Env) -> Result<()> {
     let (name, key, dry, source) = match command {
         Env::List { name } => {
             let catalog = crate::catalog::Catalog::load()?;
-            let (key, _) = catalog.lookup(&name)?;
-            let vars = variables(&dir, key)?;
+            let key = crate::server::find(&catalog, &dir, &name)?;
+            let vars = variables(&dir, &key)?;
             println!("{key}: 환경 변수 {}개", vars.len());
             for k in vars.keys() {
                 println!("{k}=********");
@@ -94,9 +94,9 @@ pub fn run(command: Env) -> Result<()> {
     // A person at a password prompt must not hold a configuration writer lock.
     let value = source.filter(|_| !dry).map(input).transpose()?;
     let (catalog, _lock) = storage::device_catalog(&dir, !dry)?;
-    let (name, _) = catalog.lookup(&name)?;
+    let name = crate::server::find(&catalog, &dir, &name)?;
     let mut projects = read(&dir)?;
-    let vars = projects.entry(name.to_owned()).or_default();
+    let vars = projects.entry(name.clone()).or_default();
     if vars
         .keys()
         .any(|k| k != &key && k.eq_ignore_ascii_case(&key))
@@ -113,7 +113,7 @@ pub fn run(command: Env) -> Result<()> {
             return Err(Error::config("등록된 환경 변수 키가 아닙니다."));
         }
         if vars.is_empty() {
-            projects.remove(name);
+            projects.remove(&name);
         }
         "삭제"
     };

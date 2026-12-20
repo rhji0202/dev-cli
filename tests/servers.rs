@@ -143,7 +143,13 @@ fn local_environment_and_dashboard() {
             && !dashboard.contains("\x1b")
     );
     let logs = f.run(&["logs", "ta"], true);
-    assert!(logs.contains("저장하지") && !logs.contains(secret));
+    assert!(
+        logs.contains("fixture stdout")
+            && logs.contains("fixture stderr")
+            && logs.matches("********").count() >= 2
+            && !logs.contains(secret),
+        "{logs}"
+    );
     let second = "fixture-only-replacement-953";
     set_variable(&f, "ta", "API_TOKEN", second);
     let restart = checked(
@@ -286,6 +292,96 @@ fn workspace_ownership_and_rollback() {
 }
 
 #[test]
+fn named_servers_share_a_project() {
+    let f = Fixture::new();
+    fs::create_dir(f.project.join("api")).unwrap();
+    fs::write(f.project.join("api").join("project marker"), "").unwrap();
+    let other = TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let exe = std::env::current_exe().unwrap();
+    let configure = |name: &str, extra: &[&str], ok: bool| {
+        checked(
+            f.cmd()
+                .args(["config", name, "set", "--program"])
+                .arg(&exe)
+                .args([
+                    "--arg=--exact",
+                    "--arg=fixture_launcher",
+                    "--arg=--nocapture",
+                ])
+                .args(extra)
+                .output()
+                .unwrap(),
+            ok,
+        )
+    };
+    let port = other.to_string();
+    let api = ["--project", "TA", "--cwd", "api", "--port", &port];
+    configure("missing", &["--cwd", "api"], false);
+    configure("web-api", &["--project", "nothing"], false);
+    configure("TA", &["--project", "test-app", "--cwd", "."], true);
+    configure(
+        "web-api",
+        &[&api[..], &["--startup-timeout", "0"]].concat(),
+        false,
+    );
+    configure("web-api", &api, true);
+    let servers = fs::read_to_string(f.config.join("servers.toml")).unwrap();
+    assert!(servers.contains("[servers.web-api]") && servers.contains("project = \"test-app\""));
+    assert!(
+        f.run(&["config", "WEB-API"], true)
+            .contains("[프로젝트 test-app]")
+    );
+    set_variable(&f, "web-api", FLAG, &port);
+    f.run(&["workspace", "create", "both", "ta", "web-api"], true);
+    f.run(&["backup", "create", "--apply"], true);
+    f.run(&["workspace", "up", "both"], true);
+    assert!(probe(f.port).is_some() && probe(other).is_some());
+    let ps = f.run(&["ps"], true);
+    assert!(
+        ps.contains("test-app\trunning\t") && ps.contains("web-api\trunning\t"),
+        "{ps}"
+    );
+    let dashboard = f.run(&["dashboard", "--once"], true);
+    assert!(dashboard.contains("서버 web-api   running"), "{dashboard}");
+    // The variable value is shorter than 8 bytes and the fixture output is logged.
+    assert!(f.run(&["logs", "web-api"], true).contains("fixture stdout"));
+    f.run(&["workspace", "down", "both"], true);
+    assert_eq!([probe(f.port), probe(other)], [None, None]);
+
+    // A server that never opens the expected port fails after its own timeout.
+    let free = TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    configure(
+        "web-api",
+        &[
+            "--project",
+            "ta",
+            "--cwd",
+            "api",
+            "--port",
+            &free,
+            "--startup-timeout",
+            "2",
+        ],
+        true,
+    );
+    let start = Instant::now();
+    let failed = f.run(&["up", "web-api"], false);
+    assert!(failed.contains("예상 TCP 포트"), "{failed}");
+    assert!(start.elapsed() < Duration::from_secs(15));
+    f.run(&["config", "web-api", "unset"], true);
+    f.run(&["up", "web-api"], false);
+}
+
+#[test]
 fn completions_cover_the_command_tree() {
     let f = Fixture::new();
     for shell in ["powershell", "zsh"] {
@@ -300,6 +396,7 @@ fn completions_cover_the_command_tree() {
             "--stdin",
             "--dry-run",
             "--program",
+            "--startup-timeout",
             "--tail",
             "bootstrap",
             "disk",

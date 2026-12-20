@@ -3,7 +3,7 @@ mod listeners;
 mod plan;
 mod tree;
 pub mod workspace;
-pub use plan::config;
+pub use plan::{config, find};
 
 use crate::{
     Error, Result,
@@ -17,15 +17,15 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    thread,
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 const POLL: Duration = Duration::from_millis(80);
-const STARTUP: Duration = Duration::from_secs(20);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Up,
@@ -215,10 +215,10 @@ fn lock_file(path: PathBuf) -> Result<File> {
 }
 
 // Use the recorded canonical name for cleanup even after removing the catalog entry.
-fn canonical(catalog: &Catalog, runtime: &Path, name: &str, allow_removed: bool) -> Result<String> {
-    match catalog.lookup(name) {
-        Ok((key, _)) => Ok(key.into()),
-        Err(_) if allow_removed && valid_name(name) => Target::new(runtime, name)
+fn canonical(catalog: &Catalog, dir: &Path, name: &str, allow_removed: bool) -> Result<String> {
+    match find(catalog, dir, name) {
+        Ok(key) => Ok(key),
+        Err(_) if allow_removed && valid_name(name) => Target::new(&dir.join("runtime"), name)
             .state()?
             .filter(|s| s.name.to_lowercase() == name.to_lowercase())
             .map(|s| s.name)
@@ -233,7 +233,7 @@ pub fn action(args: ServerTarget, action: Action) -> Result<()> {
     let runtime = config.join("runtime");
     let name = canonical(
         &catalog,
-        &runtime,
+        &config,
         &args.name,
         matches!(action, Action::Down),
     )?;
@@ -385,7 +385,8 @@ fn start(
             .map_err(error)?;
         serde_json::to_writer(supervisor.stdin.take().unwrap(), &launch)
             .map_err(|_| Error::run("감시 프로세스에 실행 계획을 전달하지 못했습니다."))?;
-        let deadline = Instant::now() + STARTUP + Duration::from_secs(8);
+        let deadline =
+            Instant::now() + Duration::from_secs(launch.plan.startup) + Duration::from_secs(8);
         loop {
             if let Some(state) = target.state()?
                 && state.id == launch.id
@@ -476,7 +477,7 @@ fn run_child(target: &Target, state: &mut State, plan: Plan, env: Variables) -> 
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let mut log = options
+    let log = options
         .create(true)
         .append(true)
         .open(&log_path)
@@ -487,32 +488,100 @@ fn run_child(target: &Target, state: &mut State, plan: Plan, env: Variables) -> 
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
-    if env.is_empty() {
-        cmd.stderr(log.try_clone().map_err(error)?).stdout(log);
+    let masked = !env.is_empty();
+    if masked {
+        cmd.stderr(Stdio::piped()).stdout(Stdio::piped());
     } else {
-        writeln!(
-            log,
-            "[dev] 환경 변수가 설정되어 서버 출력을 저장하지 않습니다."
-        )
-        .map_err(error)?;
-        cmd.stderr(Stdio::null()).stdout(Stdio::null());
+        cmd.stderr(log.try_clone().map_err(error)?)
+            .stdout(log.try_clone().map_err(error)?);
     }
     let mut child = cmd
         .args(plan.args)
-        .envs(env)
+        .envs(&env)
         .current_dir(plan.cwd)
         .stdin(Stdio::null())
         .spawn()
         .map_err(error)?;
+    let readers = if masked {
+        redact(&mut child, log, &env)
+    } else {
+        Vec::new()
+    };
     state.pid = Some(child.id());
     target.save(state)?;
-    monitor(target, state, &mut child, plan.port)
+    let startup = Duration::from_secs(plan.startup);
+    let result = monitor(target, state, &mut child, plan.port, startup);
+    // Keep the last lines of a server that exited; a running tree is stopped without waiting.
+    if child.try_wait().is_ok_and(|s| s.is_some()) {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while readers.iter().any(|r| !r.is_finished()) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    result
+}
+
+// Device environment values can be secrets. Values of 8 bytes or more are
+// replaced line by line before the output reaches server.log.
+fn redact(child: &mut Child, log: File, env: &Variables) -> Vec<JoinHandle<()>> {
+    let mut secrets: Vec<Vec<u8>> = env
+        .values()
+        .filter(|v| v.len() >= 8)
+        .map(|v| v.clone().into_bytes())
+        .collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let secrets = Arc::new(secrets);
+    let log = Arc::new(Mutex::new(log));
+    let streams: [Box<dyn Read + Send>; 2] = [
+        Box::new(child.stdout.take().unwrap()),
+        Box::new(child.stderr.take().unwrap()),
+    ];
+    streams
+        .into_iter()
+        .map(|stream| {
+            let (log, secrets) = (log.clone(), secrets.clone());
+            thread::spawn(move || {
+                let mut reader = io::BufReader::new(stream);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line) {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) => {
+                            let masked = mask(&line, &secrets);
+                            if let Ok(mut log) = log.lock() {
+                                let _ = log.write_all(&masked);
+                            }
+                        }
+                    }
+                }
+            })
+        })
+        .collect()
+}
+
+fn mask(line: &[u8], secrets: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(line.len());
+    let mut rest = line;
+    'scan: while let Some((&first, tail)) = rest.split_first() {
+        for secret in secrets {
+            if rest.starts_with(secret) {
+                out.extend_from_slice(b"********");
+                rest = &rest[secret.len()..];
+                continue 'scan;
+            }
+        }
+        out.push(first);
+        rest = tail;
+    }
+    out
 }
 fn monitor(
     target: &Target,
     state: &mut State,
     child: &mut Child,
     expected: Option<u16>,
+    startup: Duration,
 ) -> Result<()> {
     let start = Instant::now();
     loop {
@@ -534,7 +603,7 @@ fn monitor(
             if ready {
                 state.phase = Phase::Running;
                 target.save(state)?;
-            } else if start.elapsed() > STARTUP {
+            } else if start.elapsed() > startup {
                 return Err(Error::run(
                     "예상 TCP 포트를 서버 그룹에서 확인하지 못했습니다. dev logs를 확인하세요.",
                 ));
@@ -641,10 +710,12 @@ pub fn list(ports: bool) -> Result<()> {
     let states = overview(ports)?;
     if !ports {
         let catalog = Catalog::load()?;
+        let named = plan::named(&catalog, &config_dir()?)?;
         println!("프로젝트\t상태\tPID\tTCP\t진단");
         for key in catalog
             .projects
             .keys()
+            .chain(named.iter().map(|(server, _)| server))
             .chain(states.keys())
             .collect::<BTreeSet<_>>()
         {
@@ -663,8 +734,9 @@ pub fn list(ports: bool) -> Result<()> {
 }
 
 pub fn logs(name: &str, tail: usize, follow: bool) -> Result<()> {
-    let runtime = config_dir()?.join("runtime");
-    let name = canonical(&Catalog::load()?, &runtime, name, true)?;
+    let dir = config_dir()?;
+    let runtime = dir.join("runtime");
+    let name = canonical(&Catalog::load()?, &dir, name, true)?;
     let target = Target::new(&runtime, &name);
     let path = target.dir.join("server.log");
     crate::safe_fs::inspect(&path)?;
