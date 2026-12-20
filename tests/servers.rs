@@ -47,6 +47,22 @@ fn fixture_listener() {
     }
 }
 
+// The listener leaves the server's process group, as `setsid`/`setpgid` spawners do.
+#[cfg(unix)]
+#[test]
+fn fixture_detached_launcher() {
+    use std::os::unix::process::CommandExt;
+    if std::env::var_os(FLAG).is_none() {
+        return;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "fixture_listener", "--nocapture"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 // Runs `dev up` from inside the caller's job, like an agent or IDE shell would.
 #[cfg(windows)]
 #[test]
@@ -772,5 +788,26 @@ fn server_survives_closing_the_callers_job() {
     assert!(
         probe(f.port).is_some(),
         "호출자의 Job을 닫자 서버가 함께 종료되었습니다"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn descendants_outside_the_group_are_contained() {
+    let f = Fixture::new();
+    f.configure("fixture_detached_launcher", f.port);
+    f.run(&["up", "ta"], true);
+    assert!(probe(f.port).is_some());
+    let port = format!("{}\t", f.port);
+    assert!(
+        f.run(&["ports"], true)
+            .lines()
+            .any(|l| l.starts_with(&port) && l.ends_with("test-app"))
+    );
+    f.run(&["down", "ta"], true);
+    thread::sleep(Duration::from_secs(1));
+    assert!(
+        probe(f.port).is_none(),
+        "그룹을 벗어난 하위 프로세스가 down 후에도 남았습니다"
     );
 }
