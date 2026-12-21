@@ -354,15 +354,18 @@ pub enum Config {
         /// 이 이름을 PROJECT에 추가하는 서버로 등록합니다 (모노레포 하위 앱 등)
         #[arg(long)]
         project: Option<String>,
-        #[arg(long)]
-        program: String,
+        #[arg(long, required_unless_present = "compose")]
+        program: Option<String>,
         #[arg(long = "arg", allow_hyphen_values = true)]
         args: Vec<String>,
+        /// docker compose 서비스로 실행합니다 (cwd의 compose 파일 사용)
+        #[arg(long, value_name = "SERVICE", conflicts_with_all = ["program", "args"])]
+        compose: Option<String>,
         #[arg(long)]
         cwd: Option<PathBuf>,
         #[arg(long)]
         port: Option<u16>,
-        /// 예상 포트를 기다리는 최대 시간(초, 1~3600, 기본 20)
+        /// 기동을 기다리는 최대 시간(초, 1~3600, 기본 20)
         #[arg(long, value_name = "SECS")]
         startup_timeout: Option<u16>,
         #[arg(long)]

@@ -13,7 +13,7 @@ pub fn run(once: bool) -> Result<()> {
     let mut page: usize = 0;
     loop {
         let catalog = Catalog::load()?;
-        let states = overview(false);
+        let states = overview(&catalog, false);
         let named = plan::named(&catalog, &dir).unwrap_or_default();
         let server = |name: &str| {
             let row = states
@@ -30,10 +30,10 @@ pub fn run(once: bool) -> Result<()> {
             let settings = match plan::resolve(&catalog, name, &dir) {
                 Ok(p) => format!(
                     "{}{}",
-                    if p.auto {
-                        "자동 감지"
-                    } else {
-                        "servers.toml"
+                    match (&p.compose, p.auto) {
+                        (Some(service), _) => format!("compose {service}"),
+                        (None, true) => "자동 감지".into(),
+                        (None, false) => "servers.toml".into(),
                     },
                     p.port
                         .map_or_else(String::new, |port| format!(" · 예상 TCP {port}"))
