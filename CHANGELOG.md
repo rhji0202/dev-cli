@@ -1,5 +1,11 @@
 # 변경 기록
 
+## 2.1.0
+
+- docker compose 서비스를 서버로 등록합니다. `dev config <서버> set --project <프로젝트> --compose <서비스>`로 등록하면 `dev up`은 `docker compose up -d --wait`, `dev down`은 `docker compose stop`을 실행하고, `dev logs`와 `dev ps`도 `docker compose`로 로그와 상태를 보여 줍니다. compose 서비스는 `dev workspace` 그룹에 넣을 수 없습니다.
+- 추가 서버가 있는 프로젝트는 `dev up <프로젝트>`가 그 프로젝트의 서버를 모두 시작합니다. compose 서비스, 프로젝트 자체 서버, 추가 서버 순서로 시작하고 `dev down`은 반대 순서로 종료하며 `dev restart`도 전체에 적용됩니다. 이미 실행 중인 서버는 그대로 두고, 자체 실행 설정이 없는 프로젝트는 건너뜁니다. 이전에는 프로젝트 자체 서버만 다뤘습니다.
+- `dev ps`가 추가 서버를 소속 프로젝트 아래에 들여 써서 표시합니다.
+
 ## 2.0.2
 
 - macOS에서 `setsid`·`setpgid`로 프로세스 그룹을 벗어난 하위 프로세스도 서버의 일부로 다룹니다. 이런 프로세스가 연 포트를 서버 소유로 인식하고, `dev down`이 함께 종료합니다. 이전에는 기동 확인이 실패하거나 `dev down` 뒤에도 포트가 남았습니다. 부모가 먼저 종료된 하위 프로세스는 여전히 정리되지 않습니다.

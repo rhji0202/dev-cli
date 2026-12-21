@@ -33,7 +33,20 @@ dev up demo-api
 dev logs demo-web
 ```
 
-추가 서버는 `dev up`, `down`, `restart`, `logs`, `env`, `config`, `workspace`에서 프로젝트와 같은 방식으로 쓰며 `dev ps`와 대시보드에도 표시됩니다. `dev config demo-api unset`은 추가 서버를 삭제합니다.
+추가 서버는 `dev up`, `down`, `restart`, `logs`, `env`, `config`, `workspace`에서 프로젝트와 같은 방식으로 쓰며 `dev ps`에서는 프로젝트 아래에 들여 써서 표시됩니다. `dev config demo-api unset`은 추가 서버를 삭제합니다.
+
+추가 서버가 있는 프로젝트는 `dev up demo`로 그 프로젝트의 서버를 모두 시작합니다. compose 서비스, 프로젝트 자체 서버, 추가 서버 순서로 시작하고 `dev down demo`는 반대 순서로 종료합니다. 이미 실행 중인 서버는 그대로 두며, 자체 실행 설정이 없는 프로젝트는 건너뜁니다.
+
+### docker compose 서비스
+
+데이터베이스처럼 compose 파일에 정의한 서비스도 추가 서버로 등록할 수 있습니다. compose 파일은 `--cwd`(기본값은 프로젝트 폴더)에서 찾습니다.
+
+```sh
+dev config demo-db set --project demo --compose mariadb --port 3306
+dev up demo-db
+```
+
+`dev up`은 `docker compose up -d --wait <서비스>`, `dev down`은 `docker compose stop <서비스>`, `dev logs`는 `docker compose logs`를 실행하고, `dev ps`는 `docker compose ps`로 상태와 공개 포트를 표시합니다. 컨테이너는 Docker가 관리하므로 `--port`는 표시용이며 포트 소유 확인은 하지 않습니다. compose 서비스는 `dev workspace` 그룹에 넣을 수 없습니다.
 
 환경 변수가 필요하면 터미널에서 `dev env set demo API_TOKEN`을 실행하고 숨김 입력란에 값을 입력하세요. 값은 사용자 설정 폴더의 **평문 `env.toml`**에 저장되므로 사용자만 접근할 수 있는 폴더를 쓰세요. `dev env list demo`로 등록한 키를 확인한 뒤 `dev restart demo`로 서버에 적용합니다. 환경 변수가 있는 서버의 출력도 로그에 저장되며, 8바이트 이상인 값은 줄 단위로 `********`로 가려집니다. 더 짧은 값은 가려지지 않습니다.
 

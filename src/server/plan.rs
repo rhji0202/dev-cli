@@ -24,7 +24,8 @@ struct Settings {
 #[serde(deny_unknown_fields)]
 struct Entry {
     project: Option<String>,
-    program: String,
+    program: Option<String>,
+    compose: Option<String>,
     #[serde(default)]
     args: Vec<String>,
     cwd: Option<PathBuf>,
@@ -40,6 +41,8 @@ pub(super) struct Plan {
     pub port: Option<u16>,
     pub startup: u64,
     pub auto: bool,
+    /// A docker compose service run from `cwd`; `program` is then the docker CLI.
+    pub compose: Option<String>,
 }
 
 fn inferred(dir: &Path) -> Result<Entry> {
@@ -94,7 +97,8 @@ fn inferred(dir: &Path) -> Result<Entry> {
     }
     Ok(Entry {
         project: None,
-        program: manager.into(),
+        program: Some(manager.into()),
+        compose: None,
         args: vec!["run".into(), "dev".into()],
         cwd: None,
         port: None,
@@ -170,6 +174,32 @@ pub fn find(catalog: &Catalog, dir: &Path, value: &str) -> Result<String> {
     }
 }
 
+/// The project's servers in start order: compose services, its own server, then named servers.
+pub(super) fn project_servers(catalog: &Catalog, dir: &Path, project: &str) -> Result<Vec<String>> {
+    let compose = compose_servers(dir)?;
+    let mut names: Vec<_> = named(catalog, dir)?
+        .into_iter()
+        .filter(|(_, owner)| owner == project)
+        .map(|(server, _)| server)
+        .chain(Some(project.to_owned()))
+        .collect();
+    names.sort_by_key(|name| (!compose.contains(name), name != project, name.clone()));
+    Ok(names)
+}
+
+pub(super) fn has_entry(dir: &Path, name: &str) -> Result<bool> {
+    Ok(parse(storage::device_text(dir, FILE)?.as_deref())?.contains_key(name))
+}
+
+/// Names of servers configured as docker compose services.
+pub(super) fn compose_servers(dir: &Path) -> Result<Vec<String>> {
+    Ok(parse(storage::device_text(dir, FILE)?.as_deref())?
+        .into_iter()
+        .filter(|(_, entry)| entry.compose.is_some())
+        .map(|(key, _)| key)
+        .collect())
+}
+
 /// Named servers as (server, project), excluding project default servers.
 pub(super) fn named(catalog: &Catalog, dir: &Path) -> Result<Vec<(String, String)>> {
     Ok(parse(storage::device_text(dir, FILE)?.as_deref())?
@@ -210,8 +240,29 @@ fn resolve_entry(
             ));
         }
     };
-    catalog::check_editor(&entry.program)
-        .map_err(|_| Error::config("program에 프로그램 이름 또는 절대 경로를 지정하세요."))?;
+    let program = match (&entry.program, &entry.compose) {
+        (Some(program), None) => {
+            catalog::check_editor(program).map_err(|_| {
+                Error::config("program에 프로그램 이름 또는 절대 경로를 지정하세요.")
+            })?;
+            program.as_str()
+        }
+        // Service names start alphanumeric, so one is never read as a docker option.
+        (None, Some(service))
+            if entry.args.is_empty()
+                && service.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && service
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) =>
+        {
+            "docker"
+        }
+        _ => {
+            return Err(Error::config(
+                "servers.toml에는 program(과 args) 또는 compose 서비스 이름 중 하나만 지정하세요.",
+            ));
+        }
+    };
     if entry.port == Some(0)
         || entry.args.iter().any(|s| s.contains('\0'))
         || entry
@@ -239,13 +290,14 @@ fn resolve_entry(
     {
         return Err(Error::config("DEV_CONFIG_DIR를 프로젝트 밖에 두세요."));
     }
-    let program = platform::find_tool(&entry.program).map_err(Error::config)?;
-    // Batch shims are only used with the two fixed arguments for inferred managers.
+    let program = platform::find_tool(program).map_err(Error::config)?;
+    // Batch shims are only used with the two fixed arguments for inferred managers
+    // or with the fixed compose arguments and a validated service name.
     #[cfg(windows)]
     if program
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
-        && (!auto
+        && (!(auto || entry.compose.is_some())
             || program
                 .to_string_lossy()
                 .contains(['%', '!', '^', '&', '|', '<', '>', '"', '\r', '\n']))
@@ -261,6 +313,7 @@ fn resolve_entry(
         port: entry.port,
         startup: entry.startup_timeout.map_or(STARTUP, u64::from),
         auto,
+        compose: entry.compose,
     })
 }
 
@@ -308,10 +361,12 @@ pub fn config(name: String, command: Option<crate::cli::Config>) -> Result<()> {
             }
         );
         let plan = resolve_entry(&catalog, &project, &dir, old)?;
+        match &plan.compose {
+            Some(service) => println!("compose: {service}"),
+            None => println!("program: {}\nargs: {:?}", plan.program.display(), plan.args),
+        }
         println!(
-            "program: {}\nargs: {:?}\ncwd: {}\nport: {}\nstartup_timeout: {}초",
-            plan.program.display(),
-            plan.args,
+            "cwd: {}\nport: {}\nstartup_timeout: {}초",
             plan.cwd.display(),
             plan.port
                 .map_or_else(|| "자동 조회".into(), |p| p.to_string()),
@@ -331,6 +386,7 @@ pub fn config(name: String, command: Option<crate::cli::Config>) -> Result<()> {
             project,
             program,
             args,
+            compose,
             cwd,
             port,
             startup_timeout,
@@ -355,6 +411,7 @@ pub fn config(name: String, command: Option<crate::cli::Config>) -> Result<()> {
             let entry = Entry {
                 project: (!default).then(|| owner.clone()),
                 program,
+                compose,
                 args,
                 cwd,
                 port,
@@ -365,8 +422,13 @@ pub fn config(name: String, command: Option<crate::cli::Config>) -> Result<()> {
             if let Some(project) = entry.project {
                 table.insert("project", value(project));
             }
-            table.insert("program", value(entry.program));
-            table.insert("args", value(entry.args.iter().collect::<Array>()));
+            if let Some(program) = entry.program {
+                table.insert("program", value(program));
+                table.insert("args", value(entry.args.iter().collect::<Array>()));
+            }
+            if let Some(service) = entry.compose {
+                table.insert("compose", value(service));
+            }
             if let Some(cwd) = entry.cwd {
                 table.insert(
                     "cwd",

@@ -811,3 +811,142 @@ fn descendants_outside_the_group_are_contained() {
         "그룹을 벗어난 하위 프로세스가 down 후에도 남았습니다"
     );
 }
+
+// Records `docker` calls and answers `compose ps` from a file, so no Docker install is needed.
+struct FakeDocker {
+    bin: PathBuf,
+    log: PathBuf,
+    ps: PathBuf,
+}
+impl FakeDocker {
+    fn new(f: &Fixture) -> Self {
+        let bin = f.temp.path().join("fake bin");
+        fs::create_dir(&bin).unwrap();
+        let docker = Self {
+            log: f.temp.path().join("docker calls.txt"),
+            ps: f.temp.path().join("docker ps.json"),
+            bin,
+        };
+        fs::write(&docker.ps, "").unwrap();
+        #[cfg(windows)]
+        fs::write(
+            docker.bin.join("docker.cmd"),
+            "@echo off\r\necho %*>>\"%FAKE_DOCKER_LOG%\"\r\nif \"%2\"==\"ps\" type \"%FAKE_DOCKER_PS%\"\r\nif \"%2\"==\"logs\" echo fake compose log\r\nexit /b 0\r\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = docker.bin.join("docker");
+            fs::write(
+                &script,
+                "#!/bin/sh\necho \"$*\" >> \"$FAKE_DOCKER_LOG\"\n[ \"$2\" = ps ] && cat \"$FAKE_DOCKER_PS\"\n[ \"$2\" = logs ] && echo fake compose log\nexit 0\n",
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        docker
+    }
+    fn run(&self, f: &Fixture, args: &[&str], ok: bool) -> String {
+        let path = std::env::join_paths(
+            std::iter::once(self.bin.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let out = f
+            .cmd()
+            .env("PATH", path)
+            .env("FAKE_DOCKER_LOG", &self.log)
+            .env("FAKE_DOCKER_PS", &self.ps)
+            .args(args)
+            .output()
+            .unwrap();
+        checked(out, ok)
+    }
+    fn calls(&self) -> String {
+        fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+#[test]
+fn compose_services_follow_their_project() {
+    let f = Fixture::new();
+    let docker = FakeDocker::new(&f);
+    let set = ["config", "test-db", "set", "--project", "ta"];
+    docker.run(&f, &[&set[..], &["--compose", "-x"]].concat(), false);
+    docker.run(
+        &f,
+        &[&set[..], &["--compose", "db", "--program", "node"]].concat(),
+        false,
+    );
+    docker.run(
+        &f,
+        &[&set[..], &["--compose", "db", "--port", "3306"]].concat(),
+        true,
+    );
+    assert!(
+        docker
+            .run(&f, &["config", "test-db"], true)
+            .contains("compose: db")
+    );
+    assert!(
+        docker
+            .run(&f, &["ps"], true)
+            .contains("  └ test-db\tstopped\t")
+    );
+
+    // The project name starts its compose services first, then its own server.
+    let up = docker.run(&f, &["up", "ta"], true);
+    assert!(
+        docker
+            .calls()
+            .contains("compose up -d --wait --wait-timeout 20 db"),
+        "{}",
+        docker.calls()
+    );
+    assert!(
+        up.find("test-db").unwrap() < up.find("test-app").unwrap(),
+        "{up}"
+    );
+    assert!(probe(f.port).is_some());
+    fs::write(
+        &docker.ps,
+        r#"{"Service":"db","State":"running","Health":"healthy","Publishers":[{"URL":"0.0.0.0","TargetPort":3306,"PublishedPort":3306,"Protocol":"tcp"}]}"#,
+    )
+    .unwrap();
+    let ps = docker.run(&f, &["ps"], true);
+    assert!(
+        ps.contains("test-app\trunning\t") && ps.contains("  └ test-db\trunning\t-\t3306"),
+        "{ps}"
+    );
+    assert!(
+        docker
+            .run(&f, &["logs", "test-db", "--tail", "5"], true)
+            .contains("fake compose log")
+    );
+    assert!(docker.calls().contains("compose logs --tail 5 db"));
+    // Workspaces track supervised servers only.
+    docker.run(&f, &["workspace", "create", "grp", "test-db"], false);
+
+    // Down stops the project's own server before its compose services.
+    let down = docker.run(&f, &["down", "ta"], true);
+    assert!(probe(f.port).is_none());
+    assert!(
+        docker.calls().trim_end().ends_with("compose stop db"),
+        "{}",
+        docker.calls()
+    );
+    assert!(
+        down.find("test-app").unwrap() < down.find("test-db").unwrap(),
+        "{down}"
+    );
+
+    // Without a configured or detectable own server, the project starts its other servers.
+    docker.run(&f, &["config", "ta", "unset"], true);
+    assert!(
+        docker
+            .run(&f, &["up", "ta"], true)
+            .contains("test-app: 건너뜀")
+    );
+    docker.run(&f, &["down", "ta"], true);
+}

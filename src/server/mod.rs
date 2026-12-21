@@ -1,3 +1,4 @@
+mod compose;
 pub mod dashboard;
 mod listeners;
 mod plan;
@@ -227,32 +228,112 @@ fn canonical(catalog: &Catalog, dir: &Path, name: &str, allow_removed: bool) -> 
     }
 }
 
+/// A project name acts on all of the project's servers; down runs in reverse start order.
 pub fn action(args: ServerTarget, action: Action) -> Result<()> {
     let config = config_dir()?;
     let catalog = Catalog::load()?;
-    let runtime = config.join("runtime");
     let name = canonical(
         &catalog,
         &config,
         &args.name,
         matches!(action, Action::Down),
     )?;
-    let target = Target::new(&runtime, &name);
-    let plan = if matches!(action, Action::Down) {
+    let mut servers = if catalog.owner(&name) == Some(name.as_str()) {
+        plan::project_servers(&catalog, &config, &name)?
+    } else {
+        vec![name.clone()]
+    };
+    if servers.len() == 1 {
+        return one(&catalog, &config, &name, action, args.dry_run, false);
+    }
+    if action == Action::Down {
+        servers.reverse();
+    }
+    let failures: Vec<_> = servers
+        .iter()
+        .filter_map(|server| {
+            one(&catalog, &config, server, action, args.dry_run, true)
+                .err()
+                .map(|e| e.message)
+        })
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::run(failures.join("\n")))
+    }
+}
+
+// In a project batch, a running server is kept and a project without its own server is skipped.
+fn one(
+    catalog: &Catalog,
+    config: &Path,
+    name: &str,
+    action: Action,
+    dry_run: bool,
+    batch: bool,
+) -> Result<()> {
+    let runtime = config.join("runtime");
+    let compose = plan::compose_servers(config)?.iter().any(|s| s == name);
+    let plan = if action == Action::Down && !compose {
         None
     } else {
-        Some(plan::resolve(&catalog, &name, &config)?)
+        match plan::resolve(catalog, name, config) {
+            Ok(plan) => Some(plan),
+            Err(e)
+                if batch
+                    && catalog.owner(name) == Some(name)
+                    && !plan::has_entry(config, name)? =>
+            {
+                println!("{name}: 건너뜀 ({})", e.message);
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
     };
+    if let Some(plan) = plan.as_ref().filter(|p| p.compose.is_some()) {
+        let env = environment::variables(config, name)?;
+        println!(
+            "{name}: {} compose {} (cwd {}, 예상 TCP {})",
+            match action {
+                Action::Up => "up",
+                Action::Down => "down",
+                Action::Restart => "restart",
+            },
+            plan.compose.as_deref().unwrap_or_default(),
+            plan.cwd.display(),
+            plan.port.map_or_else(|| "-".into(), |n| n.to_string())
+        );
+        if dry_run {
+            println!("dry-run");
+            return Ok(());
+        }
+        let _lock = control(&runtime, false)?;
+        if action != Action::Up {
+            compose::down(name, plan, &env)?;
+        }
+        return if action == Action::Down {
+            Ok(())
+        } else {
+            compose::up(name, plan, &env)
+        };
+    }
+    let name = name.to_owned();
+    let target = Target::new(&runtime, &name);
     if plan.is_none() && !target.dir.try_exists().map_err(error)? {
         println!("{name}: stopped");
         return Ok(());
     }
-    let _lock = control(&runtime, args.dry_run)?;
+    let _lock = control(&runtime, dry_run)?;
     let active = target.held()?;
     if !active {
         target.check_orphan()?;
     }
     if active && matches!(action, Action::Up) {
+        if batch {
+            println!("{name}: 기존 서버 유지");
+            return Ok(());
+        }
         return Err(Error::run(format!("{name}: 이미 실행 중입니다.")));
     }
     if let Some(ref plan) = plan {
@@ -274,10 +355,10 @@ pub fn action(args: ServerTarget, action: Action) -> Result<()> {
     }
     let env = plan
         .as_ref()
-        .map(|_| environment::variables(&config, &name))
+        .map(|_| environment::variables(config, &name))
         .transpose()?
         .unwrap_or_default();
-    if args.dry_run {
+    if dry_run {
         println!("dry-run");
         return Ok(());
     }
@@ -649,8 +730,9 @@ impl Default for ServerRow {
     }
 }
 
-fn overview(ports: bool) -> Result<BTreeMap<String, ServerRow>> {
-    let states = states(&config_dir()?.join("runtime"))?;
+fn overview(catalog: &Catalog, ports: bool) -> Result<BTreeMap<String, ServerRow>> {
+    let config = config_dir()?;
+    let states = states(&config.join("runtime"))?;
     let rows = listeners::snapshot()?;
     let mut observed = BTreeMap::<String, BTreeSet<u16>>::new();
     if ports {
@@ -675,6 +757,19 @@ fn overview(ports: bool) -> Result<BTreeMap<String, ServerRow>> {
             observed.entry(key.to_owned()).or_default().insert(row.port);
         }
     }
+    let compose = if ports {
+        BTreeMap::new()
+    } else {
+        compose::status(
+            plan::compose_servers(&config)?
+                .into_iter()
+                .map(|name| {
+                    let plan = plan::resolve(catalog, &name, &config);
+                    (name, plan)
+                })
+                .collect(),
+        )
+    };
     Ok(states
         .into_iter()
         .map(|(key, (s, held))| {
@@ -700,30 +795,49 @@ fn overview(ports: bool) -> Result<BTreeMap<String, ServerRow>> {
                 },
             )
         })
+        .chain(compose)
         .collect())
 }
 
+/// Lists projects with their named servers as an indented tree below each project.
 pub fn list(ports: bool) -> Result<()> {
-    let states = overview(ports)?;
-    if !ports {
-        let catalog = Catalog::load()?;
-        let named = plan::named(&catalog, &config_dir()?)?;
-        println!("프로젝트\t상태\tPID\tTCP\t진단");
-        for key in catalog
-            .projects
-            .keys()
-            .chain(named.iter().map(|(server, _)| server))
-            .chain(states.keys())
-            .collect::<BTreeSet<_>>()
-        {
-            let row = states.get(key).cloned().unwrap_or_default();
-            println!(
-                "{}\t{}\t{}\t{}\t{}",
-                key,
-                row.phase,
-                row.pid.map_or_else(|| "-".into(), |p| p.to_string()),
-                row.ports,
-                row.detail
+    let catalog = Catalog::load()?;
+    let states = overview(&catalog, ports)?;
+    if ports {
+        return Ok(());
+    }
+    let named: Vec<_> = plan::named(&catalog, &config_dir()?)?
+        .into_iter()
+        .filter(|(_, project)| catalog.projects.contains_key(project))
+        .collect();
+    let print = |prefix: &str, key: &str| {
+        let row = states.get(key).cloned().unwrap_or_default();
+        println!(
+            "{prefix}{key}\t{}\t{}\t{}\t{}",
+            row.phase,
+            row.pid.map_or_else(|| "-".into(), |p| p.to_string()),
+            row.ports,
+            row.detail
+        );
+    };
+    println!("프로젝트\t상태\tPID\tTCP\t진단");
+    for key in catalog
+        .projects
+        .keys()
+        .chain(states.keys())
+        .filter(|key| !named.iter().any(|(server, _)| server == *key))
+        .collect::<BTreeSet<_>>()
+    {
+        print("", key);
+        let servers: Vec<_> = named.iter().filter(|(_, p)| p == key).collect();
+        for (i, (server, _)) in servers.iter().enumerate() {
+            print(
+                if i + 1 == servers.len() {
+                    "  └ "
+                } else {
+                    "  ├ "
+                },
+                server,
             );
         }
     }
@@ -733,7 +847,13 @@ pub fn list(ports: bool) -> Result<()> {
 pub fn logs(name: &str, tail: usize, follow: bool) -> Result<()> {
     let dir = config_dir()?;
     let runtime = dir.join("runtime");
-    let name = canonical(&Catalog::load()?, &dir, name, true)?;
+    let catalog = Catalog::load()?;
+    let name = canonical(&catalog, &dir, name, true)?;
+    if plan::compose_servers(&dir)?.contains(&name) {
+        let plan = plan::resolve(&catalog, &name, &dir)?;
+        let env = environment::variables(&dir, &name)?;
+        return compose::logs(&name, &plan, &env, tail, follow);
+    }
     let target = Target::new(&runtime, &name);
     let path = target.dir.join("server.log");
     crate::safe_fs::inspect(&path)?;

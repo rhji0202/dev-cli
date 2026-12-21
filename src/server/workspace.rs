@@ -67,7 +67,7 @@ pub fn run(command: Workspace) -> Result<()> {
         }
         Workspace::Status { name } => {
             let k = lookup(&groups, &name)?;
-            let rows = overview(false)?;
+            let rows = overview(&catalog, false)?;
             println!("프로젝트\t상태\tTCP\t소유 그룹");
             for member in &groups[k] {
                 let row = rows.get(member).cloned().unwrap_or_default();
@@ -94,8 +94,12 @@ pub fn run(command: Workspace) -> Result<()> {
                 lookup(&groups, &name)?.to_owned()
             };
             let mut members = Vec::new();
+            let compose = plan::compose_servers(&dir)?;
             for project in projects {
                 let key = plan::find(&catalog, &dir, &project)?;
+                if compose.contains(&key) {
+                    return Err(compose_member(&key));
+                }
                 if members.contains(&key) {
                     return Err(Error::config(format!("중복 프로젝트: {key}")));
                 }
@@ -141,6 +145,13 @@ pub fn run(command: Workspace) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+// Group ownership is recorded by supervisors, which compose services do not have.
+fn compose_member(name: &str) -> Error {
+    Error::config(format!(
+        "{name}: compose 서비스는 그룹에 넣을 수 없습니다. dev up <프로젝트>로 함께 시작하세요."
+    ))
 }
 
 fn owned(target: &Target, workspace: &str) -> Result<bool> {
@@ -233,6 +244,9 @@ fn manage(
             )));
         }
         let plan = plan::resolve(catalog, name, dir)?;
+        if plan.compose.is_some() {
+            return Err(compose_member(name));
+        }
         if let Some(port) = plan.port
             && !ports.insert(port)
         {
