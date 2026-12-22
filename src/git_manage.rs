@@ -111,6 +111,13 @@ impl<'a> Repo<'a> {
         Ok(None)
     }
 
+    fn idle(&self) -> Result<()> {
+        match self.operation()? {
+            Some(op) => Err(Error::run(format!("[보호] {op} 진행 중"))),
+            None => Ok(()),
+        }
+    }
+
     fn protected(&self, state: &status::Summary<'_>) -> Result<Option<String>> {
         if let Some(op) = self.operation()? {
             return Ok(Some(format!("{op} 진행 중")));

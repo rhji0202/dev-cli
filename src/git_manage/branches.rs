@@ -34,7 +34,12 @@ pub fn run(command: Branch) -> Result<()> {
     let _guard = repo.mutation_lock(target.mode.apply)?;
     let name = target.branch.as_str();
     repo.valid_branch(name)?;
-    repo.clean(false)?;
+    if matches!(command, Branch::Create(_)) {
+        // This only adds a ref. The index and working files stay as they are.
+        repo.idle()?;
+    } else {
+        repo.clean(false)?;
+    }
     let exists = repo.has_branch(name)?;
     let mut cmd = repo.command();
     let label = match &command {

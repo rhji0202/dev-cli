@@ -174,8 +174,8 @@ pub enum Commands {
     Ps,
     /// 개발 서버의 표준 출력과 오류를 확인합니다
     Logs {
-        /// 프로젝트 이름·별칭 또는 추가 서버 이름
-        name: String,
+        /// 프로젝트 이름·별칭 또는 추가 서버 이름 (생략하면 현재 폴더의 프로젝트)
+        name: Option<String>,
         /// 마지막에서부터 표시할 줄 수
         #[arg(long, default_value_t = 50)]
         tail: usize,
@@ -377,7 +377,7 @@ pub enum Branch {
         /// 프로젝트 이름 또는 별칭
         name: String,
     },
-    /// 현재 커밋에서 로컬 브랜치를 만듭니다
+    /// 현재 커밋에서 로컬 브랜치를 만듭니다. 전환하지 않으며 작업 파일은 그대로 둡니다
     Create(BranchTarget),
     /// 기존 로컬 브랜치로 전환합니다
     Switch(BranchTarget),
@@ -547,8 +547,8 @@ pub struct GroupTarget {
 
 #[derive(clap::Args)]
 pub struct ServerTarget {
-    /// 프로젝트 이름·별칭 또는 추가 서버 이름
-    pub name: String,
+    /// 프로젝트 이름·별칭 또는 추가 서버 이름 (생략하면 현재 폴더의 프로젝트)
+    pub name: Option<String>,
     /// 실행·종료 없이 계획을 확인합니다
     #[arg(long)]
     pub dry_run: bool,

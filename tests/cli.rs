@@ -767,10 +767,14 @@ fn usage_shows_the_command_name_instead_of_the_file_name() {
             0,
             "Usage: dev config <NAME> set ",
         ),
-        (&app, &["up"], 2, "Usage: dev up <NAME>"),
+        (&app, &["remove"], 2, "Usage: dev remove <NAME>"),
         (&launcher, &["update", "--help"], 0, "Usage: dev update "),
     ] {
-        let output = Command::new(program).args(args).output().unwrap();
+        let output = Command::new(program)
+            .args(args)
+            .env("DEV_CONFIG_DIR", temp.path())
+            .output()
+            .unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),

@@ -676,6 +676,202 @@ fn failed_remove_restores_settings() {
     f.run(&["remove", "ta"], true);
 }
 
+fn run_in(f: &Fixture, dir: &Path, args: &[&str], ok: bool) -> String {
+    checked(f.cmd().current_dir(dir).args(args).output().unwrap(), ok)
+}
+
+fn dir_link(link: &Path, dest: &Path) {
+    #[cfg(windows)]
+    checked(
+        Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(dest)
+            .output()
+            .unwrap(),
+        true,
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dest, link).unwrap();
+}
+
+#[test]
+fn servers_run_without_a_name_in_the_project_folder() {
+    let f = Fixture::new();
+    let sub = f.project.join("Sub").join("깊은 폴더");
+    fs::create_dir_all(&sub).unwrap();
+    let plan = run_in(&f, &sub, &["up", "--dry-run"], true);
+    assert!(
+        plan.contains("현재 폴더의 프로젝트: test-app") && plan.contains("test-app: up"),
+        "{plan}"
+    );
+    run_in(&f, &f.project, &["up"], true);
+    let first = probe(f.port).unwrap();
+    let logs = f
+        .cmd()
+        .current_dir(&sub)
+        .args(["logs", "--tail", "50"])
+        .output()
+        .unwrap();
+    // The notice must not mix with piped log lines.
+    assert!(String::from_utf8_lossy(&logs.stderr).contains("현재 폴더의 프로젝트: test-app"));
+    let logs = String::from_utf8_lossy(&logs.stdout).into_owned();
+    assert!(
+        logs.contains("fixture stdout") && !logs.contains("현재 폴더"),
+        "{logs}"
+    );
+    run_in(&f, &sub, &["restart"], true);
+    assert_ne!(probe(f.port).unwrap(), first);
+    // A given name still wins over the folder, and prints no notice.
+    let named = run_in(&f, &sub, &["down", "ta", "--dry-run"], true);
+    assert!(!named.contains("현재 폴더"), "{named}");
+    assert!(run_in(&f, &sub, &["down"], true).contains("test-app: stopped"));
+    assert_eq!(probe(f.port), None);
+}
+
+#[test]
+fn current_folder_is_not_guessed() {
+    let f = Fixture::new();
+    let root = f.project.parent().unwrap().to_owned();
+    let inner = f.project.join("Inner");
+    fs::create_dir_all(inner.join("src")).unwrap();
+    let catalog = f.config.join("projects.toml");
+    let base = fs::read_to_string(&catalog).unwrap();
+    let project = |name: &str, kind: &str, path: &str| {
+        format!("[projects.{name}]\nkind='{kind}'\npath='{path}'\n")
+    };
+    let file = project("space", "workspace", "space.code-workspace");
+    fs::write(root.join("space.code-workspace"), "{}").unwrap();
+    fs::write(
+        &catalog,
+        format!("{base}{file}{}", project("inner", "repo", "한글 앱/Inner")),
+    )
+    .unwrap();
+    let down = |dir: &Path, ok| run_in(&f, dir, &["down", "--dry-run"], ok);
+
+    // The innermost project wins. A sibling that only shares a prefix does not match.
+    assert!(down(&inner.join("src"), true).contains("프로젝트: inner "));
+    assert!(down(&f.project, true).contains("프로젝트: test-app "));
+    let sibling = root.join("한글 앱 2");
+    fs::create_dir(&sibling).unwrap();
+
+    // Neither an unregistered folder nor a linked worktree outside the project is guessed.
+    let git = |args: &[&str]| {
+        checked(
+            Command::new("git")
+                .arg("-C")
+                .arg(&f.project)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap(),
+            true,
+        )
+    };
+    let worktree = root.join("tree");
+    git(&["init", "-b", "main"]);
+    git(&["commit", "--allow-empty", "-m", "seed"]);
+    git(&["worktree", "add", "-b", "topic", worktree.to_str().unwrap()]);
+    for dir in [&root, &sibling, &worktree] {
+        for command in ["up", "down", "restart", "logs"] {
+            let refused = run_in(&f, dir, &[command], false);
+            assert!(
+                refused.contains("등록된 프로젝트가 아닙니다") && refused.contains("dev add"),
+                "{refused}"
+            );
+        }
+    }
+    assert!(!f.config.join("runtime").exists());
+
+    // One folder under two names is ambiguous, but a project inside it is not.
+    fs::write(
+        &catalog,
+        format!(
+            "{base}{}{}",
+            project("twin", "repo", "한글 앱"),
+            project("inner", "repo", "한글 앱/Inner")
+        ),
+    )
+    .unwrap();
+    for command in ["up", "down", "restart", "logs"] {
+        let refused = run_in(&f, &f.project, &[command], false);
+        assert!(refused.contains("test-app, twin"), "{refused}");
+    }
+    assert!(down(&inner, true).contains("프로젝트: inner "));
+}
+
+// The same folder can be reached and registered through different spellings and links.
+#[test]
+fn current_folder_matches_other_spellings_of_its_path() {
+    let f = Fixture::new();
+    let sub = f.project.join("Sub");
+    fs::create_dir(&sub).unwrap();
+    let link = f.temp.path().join("link");
+    dir_link(&link, &f.project);
+    let local = f.config.join("local.toml");
+    let base = fs::read_to_string(&local).unwrap();
+    let found = |dir: &Path| {
+        let output = run_in(&f, dir, &["up", "--dry-run"], true);
+        assert!(output.contains("프로젝트: test-app "), "{output}");
+    };
+    found(&link.join("Sub"));
+    #[cfg(any(windows, target_os = "macos"))]
+    found(&link.join("SUB"));
+    let mut paths = vec![link.to_str().unwrap().to_owned()];
+    #[cfg(windows)]
+    {
+        let plain = f.project.to_str().unwrap();
+        paths.push(format!(r"\\?\{plain}"));
+        paths.push(plain.to_uppercase());
+        paths.push(plain.replace('\\', "/"));
+    }
+    paths.push(format!("{}/", f.project.to_str().unwrap()));
+    for path in paths {
+        fs::write(&local, format!("{base}\n[paths]\ntest-app='{path}'\n")).unwrap();
+        found(&sub);
+        found(&link);
+    }
+}
+
+#[test]
+fn logs_of_a_project_name_its_additional_servers() {
+    let f = Fixture::new();
+    let path = f.config.join("servers.toml");
+    let own = fs::read_to_string(&path).unwrap();
+    let named = own.replace(
+        "[servers.test-app]",
+        "[servers.web-api]\nproject='test-app'",
+    );
+    let db = "[servers.web-db]\nproject='test-app'\ncompose='db'\n";
+    let lists = |output: String| {
+        assert!(
+            output.contains("dev logs web-api")
+                && output.contains("dev logs web-db")
+                && !output.contains("os error"),
+            "{output}"
+        );
+    };
+    // The own server is configured but has never run.
+    fs::write(&path, format!("{own}{named}{db}")).unwrap();
+    lists(f.run(&["logs", "ta"], false));
+    // Its log is shown once it exists.
+    f.run(&["config", "web-db", "unset"], true);
+    f.run(&["config", "web-api", "unset"], true);
+    f.run(&["up", "ta"], true);
+    fs::write(&path, format!("{own}{named}{db}")).unwrap();
+    assert!(f.run(&["logs", "ta"], true).contains("fixture stdout"));
+
+    // Without a configured own server, its old log matters only while that server still runs.
+    fs::write(&path, format!("{named}{db}")).unwrap();
+    assert!(f.run(&["logs", "ta"], true).contains("fixture stdout"));
+    fs::write(&path, &named).unwrap();
+    f.run(&["down", "ta"], true);
+    assert_eq!(probe(f.port), None);
+    fs::write(&path, format!("{named}{db}")).unwrap();
+    lists(f.run(&["logs", "ta"], false));
+    lists(run_in(&f, &f.project, &["logs"], false));
+}
+
 #[test]
 fn completions_cover_the_command_tree() {
     let f = Fixture::new();

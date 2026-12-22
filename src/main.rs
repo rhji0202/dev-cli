@@ -84,7 +84,7 @@ fn run(command: Commands) -> Result<u8> {
         Commands::Restart(target) => server::action(target, server::Action::Restart)?,
         Commands::Ps => server::list(false)?,
         Commands::Ports => server::list(true)?,
-        Commands::Logs { name, tail, follow } => server::logs(&name, tail, follow)?,
+        Commands::Logs { name, tail, follow } => server::logs(name.as_deref(), tail, follow)?,
         Commands::Supervise => server::supervise()?,
         Commands::Init {
             root,

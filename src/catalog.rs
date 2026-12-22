@@ -183,6 +183,18 @@ pub fn valid_name(s: &str) -> bool {
     !s.is_empty() && s == s.trim() && !s.starts_with('-') && !s.chars().any(char::is_control)
 }
 
+// Two paths name the same folder if their identities match, whatever their spelling or links.
+#[cfg(windows)]
+fn folder_identity(path: &Path) -> Option<PathBuf> {
+    // This resolves junctions and yields the on-disk case with a \\?\ prefix.
+    fs::canonicalize(path).ok()
+}
+#[cfg(unix)]
+fn folder_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
 pub struct Catalog {
     pub projects: BTreeMap<String, Project>,
     names: BTreeMap<String, String>,
@@ -294,6 +306,45 @@ impl Catalog {
 
     pub fn path(&self, name: &str) -> &Path {
         &self.paths[name]
+    }
+
+    /// The registered repository that contains the current folder, innermost first.
+    pub fn current(&self) -> Result<&str> {
+        let shown = env::current_dir().map_err(|e| Error::run(format!("현재 폴더: {e}")))?;
+        let folder = fs::canonicalize(&shown)
+            .map_err(|e| Error::run(format!("{}: {e}", shown.display())))?;
+        let folders: Vec<_> = folder.ancestors().map(folder_identity).collect();
+        let mut nearest = folders.len();
+        let mut found = Vec::new();
+        for (name, project) in &self.projects {
+            if project.kind != Kind::Repo {
+                continue;
+            }
+            let Some(id) = folder_identity(self.path(name)) else {
+                continue;
+            };
+            let Some(distance) = folders.iter().position(|f| f.as_ref() == Some(&id)) else {
+                continue;
+            };
+            if distance < nearest {
+                nearest = distance;
+                found.clear();
+            }
+            if distance == nearest {
+                found.push(name.as_str());
+            }
+        }
+        match found[..] {
+            [name] => Ok(name),
+            [] => Err(Error::config(format!(
+                "현재 폴더는 등록된 프로젝트가 아닙니다: {}. 이름을 지정하거나 저장소를 dev add로 등록하세요.",
+                shown.display()
+            ))),
+            _ => Err(Error::config(format!(
+                "현재 폴더가 여러 이름으로 등록되어 있습니다: {}. 이름을 지정하세요.",
+                found.join(", ")
+            ))),
+        }
     }
 
     pub fn owner(&self, name: &str) -> Option<&str> {
