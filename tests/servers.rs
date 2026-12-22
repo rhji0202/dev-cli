@@ -964,6 +964,69 @@ fn ps_hides_projects_without_anything_to_look_at() {
 }
 
 #[test]
+fn log_is_replaced_while_the_server_runs() {
+    const LIMIT: u64 = 10 * 1024 * 1024;
+    let f = Fixture::new();
+    f.run(&["up", "ta"], true);
+    f.run(&["down", "ta"], true);
+    let record = fs::read_dir(f.config.join("runtime"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().is_dir())
+        .unwrap()
+        .path();
+    let [previous, current] = ["server.log.1", "server.log"].map(|n| record.join(n));
+    // Almost full, without writing that much.
+    let file = fs::OpenOptions::new().write(true).open(&current).unwrap();
+    file.set_len(LIMIT - 400).unwrap();
+    drop(file);
+    let mut file = fs::OpenOptions::new().append(true).open(&current).unwrap();
+    file.write_all(b"\nlast line of the first run").unwrap();
+    drop(file);
+
+    f.run(&["up", "ta"], true);
+    let start = Instant::now();
+    loop {
+        let logs = f.run(&["logs", "ta", "--tail", "20"], true);
+        let (before, run) = logs.rsplit_once("\n===== ").unwrap();
+        assert!(before.ends_with("last line of the first run"));
+        assert!(run.lines().next().unwrap().ends_with(" 시작 ====="));
+        if run.contains("fixture stdout") && run.contains("fixture stderr") {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(50));
+    }
+    let follow = f
+        .cmd()
+        .args(["logs", "ta", "--tail", "0", "--follow"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(500));
+    let pid = probe(f.port).unwrap();
+    for _ in 1..60 {
+        assert_eq!(probe(f.port), Some(pid));
+    }
+    let start = Instant::now();
+    let accepted = "client accepted\n";
+    while f.run(&["logs", "ta", "--tail", "60"], true) != accepted.repeat(60) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(fs::metadata(&previous).unwrap().len() <= LIMIT);
+    assert!(fs::metadata(&current).unwrap().len() < 2000);
+    assert!(f.run(&["ps"], true).contains("test-app\trunning\t"));
+    thread::sleep(Duration::from_millis(500));
+    f.run(&["down", "ta"], true);
+    let followed = checked(follow.wait_with_output().unwrap(), true);
+    assert_eq!(followed, accepted.repeat(60));
+
+    f.run(&["remove", "ta"], true);
+    assert!(!record.exists());
+}
+
+#[test]
 fn completions_cover_the_command_tree() {
     let f = Fixture::new();
     for shell in ["powershell", "zsh"] {
