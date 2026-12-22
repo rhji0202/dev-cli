@@ -1,5 +1,9 @@
 # 변경 기록
 
+## 미출시
+
+- `dev git sync --apply`, `dev branch switch --apply`, `dev worktree add --apply`처럼 저장소를 바꾸는 Git 명령을 60초에 강제 종료하지 않습니다. 이전에는 체크아웃이 오래 걸리면 파일 일부만 갱신되고 `index.lock`이 남았습니다. 조회(60초)와 fetch(120초)의 제한은 그대로입니다.
+
 ## 2.2.0
 
 - 추가 서버가 있는 프로젝트는 `servers.toml`에 자체 서버를 명시했을 때만 `dev up <프로젝트>`와 `dev restart <프로젝트>`가 그 서버를 함께 실행합니다. 이전에는 자동 감지한 루트 `scripts.dev`도 실행해 추가 서버와 포트가 겹칠 수 있었고, 자체 실행 설정이 없으면 `건너뜀` 메시지가 나왔습니다. 루트 `scripts.dev`도 함께 실행하려면 `dev config <프로젝트> set`으로 지정하세요.
