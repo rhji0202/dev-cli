@@ -40,12 +40,8 @@ pub fn removal(catalog: &Catalog, dir: &Path, project: &str, dry: bool) -> Resul
     let composed = plan::compose_servers(dir)?
         .into_iter()
         .filter(|name| servers.names.contains(name))
-        .map(|name| {
-            let plan = plan::resolve(catalog, &name, dir);
-            (name, plan)
-        })
         .collect();
-    for (name, row) in compose::status(composed) {
+    for (name, row) in compose::status(catalog, dir, composed) {
         match row.phase {
             "running" | "starting" => running.push(name),
             // Docker may be off or the project folder gone. Neither should block the removal.

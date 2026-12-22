@@ -599,18 +599,26 @@ fn run_child(target: &Target, state: &mut State, plan: Plan, env: Variables) -> 
     result
 }
 
+// The shortest value masked in logs. Shorter ones, such as 1 or true, would garble them.
+const LOGGED_SECRET: usize = 8;
+
+/// Lines of environment values with at least `min` bytes, longest first.
+fn secrets(env: &Variables, min: usize) -> Vec<Vec<u8>> {
+    let mut secrets: Vec<Vec<u8>> = env
+        .values()
+        .flat_map(|v| v.split(['\r', '\n']))
+        .filter(|v| v.len() >= min)
+        .map(|v| v.as_bytes().to_vec())
+        .collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets
+}
+
 // Device environment values can be secrets. Values of 8 bytes or more are
 // replaced line by line before the output reaches server.log. The output is
 // masked one line at a time, so each line of a multi-line value counts by itself.
 fn redact(child: &mut Child, log: File, env: &Variables) -> Vec<JoinHandle<()>> {
-    let mut secrets: Vec<Vec<u8>> = env
-        .values()
-        .flat_map(|v| v.split(['\r', '\n']))
-        .filter(|v| v.len() >= 8)
-        .map(|v| v.as_bytes().to_vec())
-        .collect();
-    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    let secrets = Arc::new(secrets);
+    let secrets = Arc::new(secrets(env, LOGGED_SECRET));
     let log = Arc::new(Mutex::new(log));
     let streams: [Box<dyn Read + Send>; 2] = [
         Box::new(child.stdout.take().unwrap()),
@@ -621,23 +629,26 @@ fn redact(child: &mut Child, log: File, env: &Variables) -> Vec<JoinHandle<()>> 
         .map(|stream| {
             let (log, secrets) = (log.clone(), secrets.clone());
             thread::spawn(move || {
-                let mut reader = io::BufReader::new(stream);
-                let mut line = Vec::new();
-                loop {
-                    line.clear();
-                    match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line) {
-                        Ok(0) | Err(_) => return,
-                        Ok(_) => {
-                            let masked = mask(&line, &secrets);
-                            if let Ok(mut log) = log.lock() {
-                                let _ = log.write_all(&masked);
-                            }
-                        }
+                copy_masked(stream, &secrets, |masked| {
+                    if let Ok(mut log) = log.lock() {
+                        let _ = log.write_all(masked);
                     }
-                }
+                })
             })
         })
         .collect()
+}
+
+fn copy_masked(stream: impl Read, secrets: &[Vec<u8>], mut write: impl FnMut(&[u8])) {
+    let mut reader = io::BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => write(&mask(&line, secrets)),
+        }
+    }
 }
 
 fn mask(line: &[u8], secrets: &[Vec<u8>]) -> Vec<u8> {
@@ -762,15 +773,7 @@ fn overview(catalog: &Catalog, ports: bool) -> Result<BTreeMap<String, ServerRow
     let compose = if ports {
         BTreeMap::new()
     } else {
-        compose::status(
-            plan::compose_servers(&config)?
-                .into_iter()
-                .map(|name| {
-                    let plan = plan::resolve(catalog, &name, &config);
-                    (name, plan)
-                })
-                .collect(),
-        )
+        compose::status(catalog, &config, plan::compose_servers(&config)?)
     };
     let mut overview: BTreeMap<_, _> = states
         .into_iter()

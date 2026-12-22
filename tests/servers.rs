@@ -1105,7 +1105,7 @@ impl FakeDocker {
         #[cfg(windows)]
         fs::write(
             docker.bin.join("docker.cmd"),
-            "@echo off\r\necho %*>>\"%FAKE_DOCKER_LOG%\"\r\nif \"%2\"==\"ps\" type \"%FAKE_DOCKER_PS%\"\r\nif \"%2\"==\"logs\" echo fake compose log\r\nexit /b 0\r\n",
+            "@echo off\r\necho %*>>\"%FAKE_DOCKER_LOG%\"\r\nif exist \"%FAKE_DOCKER_PS%.required\" if \"%DB_PASS%\"==\"\" (echo required variable DB_PASS is missing 1>&2 & exit /b 1)\r\nif exist \"%FAKE_DOCKER_PS%.invalid\" (echo invalid value: %DB_PASS% 1>&2 & exit /b 1)\r\nif \"%2\"==\"ps\" type \"%FAKE_DOCKER_PS%%COMPOSE_PROJECT_NAME%\"\r\nif \"%2\"==\"logs\" echo fake compose log\r\nexit /b 0\r\n",
         )
         .unwrap();
         #[cfg(unix)]
@@ -1114,7 +1114,7 @@ impl FakeDocker {
             let script = docker.bin.join("docker");
             fs::write(
                 &script,
-                "#!/bin/sh\necho \"$*\" >> \"$FAKE_DOCKER_LOG\"\n[ \"$2\" = ps ] && cat \"$FAKE_DOCKER_PS\"\n[ \"$2\" = logs ] && echo fake compose log\nexit 0\n",
+                "#!/bin/sh\necho \"$*\" >> \"$FAKE_DOCKER_LOG\"\n[ -e \"$FAKE_DOCKER_PS.required\" ] && [ -z \"$DB_PASS\" ] && echo required variable DB_PASS is missing >&2 && exit 1\n[ -e \"$FAKE_DOCKER_PS.invalid\" ] && echo \"invalid value: $DB_PASS\" >&2 && exit 1\n[ \"$2\" = ps ] && cat \"$FAKE_DOCKER_PS$COMPOSE_PROJECT_NAME\"\n[ \"$2\" = logs ] && echo fake compose log\nexit 0\n",
             )
             .unwrap();
             fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1132,10 +1132,19 @@ impl FakeDocker {
             .env("PATH", path)
             .env("FAKE_DOCKER_LOG", &self.log)
             .env("FAKE_DOCKER_PS", &self.ps)
+            .env_remove("DB_PASS")
+            .env_remove("COMPOSE_PROJECT_NAME")
             .args(args)
             .output()
             .unwrap();
         checked(out, ok)
+    }
+    /// A file next to the `ps` answer: `.required` or `.invalid` make calls fail, and any other
+    /// suffix is the answer for that COMPOSE_PROJECT_NAME.
+    fn beside(&self, suffix: &str) -> PathBuf {
+        let mut path = self.ps.clone().into_os_string();
+        path.push(suffix);
+        path.into()
     }
     fn calls(&self) -> String {
         fs::read_to_string(&self.log).unwrap_or_default()
@@ -1220,6 +1229,86 @@ fn compose_services_follow_their_project() {
     let up = docker.run(&f, &["up", "ta"], true);
     assert!(up.contains("test-db: up") && !up.contains("건너뜀"), "{up}");
     docker.run(&f, &["down", "ta"], true);
+}
+
+// Status queries see the same compose project and variables as `dev up`.
+#[test]
+fn compose_status_uses_the_variables_of_its_server() {
+    let f = Fixture::new();
+    let docker = FakeDocker::new(&f);
+    fs::write(
+        f.config.join("servers.toml"),
+        "[servers.db-a]\nproject='test-app'\ncompose='db'\n[servers.db-b]\nproject='test-app'\ncompose='db'\n",
+    )
+    .unwrap();
+    fs::write(docker.beside(".required"), "").unwrap();
+    let ps = docker.run(&f, &["ps"], true);
+    assert!(ps.contains("db-a\tunknown\t"), "{ps}");
+
+    set_variable(&f, "ta", "DB_PASS", "fixture-pass");
+    docker.run(&f, &["up", "ta"], true);
+    let running = r#"{"Service":"db","State":"running","Publishers":[{"PublishedPort":3306}]}"#;
+    fs::write(&docker.ps, running).unwrap();
+    let ps = docker.run(&f, &["ps"], true);
+    assert!(
+        ps.contains("test-app\trunning\t") && ps.contains("db-a\trunning\t-\t3306"),
+        "{ps}"
+    );
+    fs::write(&docker.ps, "").unwrap();
+    let ps = docker.run(&f, &["ps"], true);
+    assert!(ps.contains("db-a\tstopped\t"), "{ps}");
+
+    // The value set on the server wins, and servers in one folder can be separate projects.
+    set_variable(&f, "ta", "COMPOSE_PROJECT_NAME", "one");
+    set_variable(&f, "db-b", "COMPOSE_PROJECT_NAME", "two");
+    fs::write(docker.beside("one"), "").unwrap();
+    fs::write(docker.beside("two"), running).unwrap();
+    let ps = docker.run(&f, &["ps"], true);
+    assert!(
+        ps.contains("test-app\tpartial\t")
+            && ps.contains("db-a\tstopped\t")
+            && ps.contains("db-b\trunning\t"),
+        "{ps}"
+    );
+    let dashboard = docker.run(&f, &["dashboard", "--once"], true);
+    assert!(dashboard.contains("서버 db-b   running"), "{dashboard}");
+    docker.run(&f, &["workspace", "create", "grp", "ta"], true);
+    let status = docker.run(&f, &["workspace", "status", "grp"], true);
+    assert!(status.contains("test-app\tpartial\t"), "{status}");
+    let refused = docker.run(&f, &["remove", "ta"], false);
+    assert!(
+        refused.contains("실행 중인 서버") && refused.contains(": db-b."),
+        "{refused}"
+    );
+
+    // Docker can quote a value in its errors. Even a short one stays out of the output.
+    fs::write(docker.beside(".invalid"), "").unwrap();
+    for value in ["fixture-pass", "pw-1"] {
+        set_variable(&f, "ta", "DB_PASS", value);
+        for (args, ok) in [
+            (&["ps"][..], true),
+            (&["dashboard", "--once"], true),
+            (&["up", "db-a"], false),
+            (&["down", "db-a"], false),
+            (&["logs", "db-a"], false),
+            (&["remove", "ta", "--dry-run"], true),
+        ] {
+            let output = docker.run(&f, args, ok);
+            // Logs keep their rule of leaving values below 8 bytes readable.
+            if args[0] == "logs" && value.len() < 8 {
+                continue;
+            }
+            assert!(!output.contains(value), "{args:?}\n{output}");
+            if args[0] != "dashboard" {
+                assert!(
+                    output.contains("invalid value: ********"),
+                    "{args:?}\n{output}"
+                );
+            }
+        }
+    }
+    // As before, a status that cannot be read does not block the removal.
+    docker.run(&f, &["remove", "ta"], true);
 }
 
 #[test]

@@ -50,7 +50,7 @@ dev up demo-db
 
 환경 변수가 필요하면 터미널에서 `dev env set demo API_TOKEN`을 실행하고 숨김 입력란에 값을 입력하세요. 값은 사용자 설정 폴더의 **평문 `env.toml`**에 저장되므로 사용자만 접근할 수 있는 폴더를 쓰세요. `dev env list demo`로 등록한 키를 확인한 뒤 `dev restart demo`로 서버에 적용합니다. 환경 변수가 있는 서버의 출력도 로그에 저장되며, 8바이트 이상인 값은 줄 단위로 `********`로 가려집니다. 여러 줄 값은 줄마다 따로 가립니다. 8바이트보다 짧은 값이나 줄은 가려지지 않습니다.
 
-프로젝트에 설정한 환경 변수는 그 프로젝트의 추가 서버와 compose 명령에도 전달됩니다. 같은 이름을 `dev env set demo-api API_TOKEN`처럼 서버에 직접 설정하면 그 값을 씁니다. `dev env list demo-api`는 프로젝트에서 받는 키를 `(프로젝트 demo)`로 표시합니다.
+프로젝트에 설정한 환경 변수는 그 프로젝트의 추가 서버와 compose 명령에도 전달됩니다. 같은 이름을 `dev env set demo-api API_TOKEN`처럼 서버에 직접 설정하면 그 값을 씁니다. `dev env list demo-api`는 프로젝트에서 받는 키를 `(프로젝트 demo)`로 표시합니다. compose 서비스의 상태도 시작할 때와 같은 환경 변수로 조회하므로 필수 변수나 `COMPOSE_PROJECT_NAME`을 여기에 저장해 두면 됩니다. compose 명령의 오류에 이 값이 들어 있으면 `********`로 가려집니다. 단, `dev logs`에서는 위의 로그 규칙대로 8바이트 이상인 값만 가립니다.
 
 여러 서버를 함께 시작하려면 등록한 프로젝트나 추가 서버를 `dev workspace create web demo-api demo-web`처럼 그룹으로 묶으세요. `dev workspace up web`으로 시작하고 `dev workspace status web`으로 상태를 봅니다. `dev workspace down web`은 그 그룹이 시작한 서버만 종료합니다.
 
