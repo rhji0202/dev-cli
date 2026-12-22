@@ -224,6 +224,7 @@ pub enum Commands {
         name: Option<String>,
         #[arg(long)]
         json: bool,
+        /// 개발 루트 생성, 빠진 복제 주소(remote) 추가, 누락된 저장소 복제 계획을 표시합니다
         #[arg(long)]
         fix: bool,
         #[arg(long, requires = "fix", conflicts_with = "dry_run")]

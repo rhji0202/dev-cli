@@ -1,7 +1,7 @@
 use crate::{
     Error, Result,
     catalog::{self, Kind, Local, Project, Projects},
-    cli,
+    cli, edit, remote,
 };
 use serde::Serialize;
 use std::{
@@ -174,7 +174,20 @@ fn choose_projects(root: &Path) -> Result<BTreeMap<String, Project>> {
         .into_iter()
         .enumerate()
         .filter_map(|(i, p)| selected.contains(&i).then_some(p))
+        .map(|(name, project)| {
+            let project = with_remote(root, &name, project);
+            (name, project)
+        })
         .collect())
+}
+
+fn with_remote(root: &Path, name: &str, mut project: Project) -> Project {
+    if project.kind == Kind::Repo {
+        let remote = remote::discover(&root.join(&project.path));
+        println!("{name}  {}", edit::remote_message(&remote));
+        project.remote = remote.ok();
+    }
+    project
 }
 
 pub fn initialize(root: Option<PathBuf>, editor: Option<String>, dry: bool) -> Result<()> {
@@ -322,6 +335,37 @@ mod tests {
             .map(|p| root.join(p))
             .into()
         );
+    }
+    #[test]
+    fn selected_repositories_keep_their_origin() {
+        let temp = tempfile::tempdir().unwrap();
+        for (dir, config) in [
+            (
+                "ssh",
+                "[remote \"origin\"]\n\turl = git@github.com:example/widget.git\n",
+            ),
+            ("none", ""),
+        ] {
+            let git = temp.path().join(dir).join(".git");
+            fs::create_dir_all(git.join("objects")).unwrap();
+            fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            fs::write(git.join("config"), config).unwrap();
+        }
+        let remote = |path: &str| {
+            let project = Project {
+                remote: None,
+                kind: Kind::Repo,
+                path: path.into(),
+                aliases: vec![],
+                tools: vec![],
+            };
+            with_remote(temp.path(), path, project).remote
+        };
+        assert_eq!(
+            remote("ssh").as_deref(),
+            Some("https://github.com/example/widget.git")
+        );
+        assert_eq!(remote("none"), None);
     }
     #[test]
     fn validate_multi_selection() {

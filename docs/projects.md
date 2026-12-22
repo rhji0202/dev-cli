@@ -10,6 +10,8 @@ dev list
 dev open dm --dry-run
 ```
 
+저장소를 등록하면 새 PC에서 복제할 수 있도록 origin의 HTTPS 주소를 `remote`에 함께 저장합니다. GitHub, GitLab.com, Bitbucket.org의 SSH 주소는 HTTPS로 바꾸고, 주소에 포함된 사용자 이름과 토큰은 빼고 저장합니다. origin이 없거나 로컬 경로, 다른 SSH 호스트, 포트를 지정한 주소처럼 지원하지 않는 형식이면 등록만 하고 `복제 정보 없음`을 표시합니다.
+
 `dev open dm`은 위에서 확인한 경로를 편집기로 엽니다. 폴더는 설정한 편집기로, `.code-workspace`는 VS Code 또는 Insiders로 엽니다. `dev remove demo`는 목록에서 등록을 해제하고 프로젝트 파일은 보존합니다.
 
 공통 목록은 `~/.config/dev/projects.toml`, 이 장치의 개발 루트·편집기·경로 재정의는 같은 폴더의 `local.toml`에 저장합니다. `DEV_CONFIG_DIR`로 설정 폴더를 바꿀 수 있습니다. [공통 목록 예시](../examples/projects.toml) · [Windows 장치 설정](../examples/local.windows.toml) · [macOS 장치 설정](../examples/local.macos.toml)
@@ -27,9 +29,10 @@ dev git sync demo --apply
 
 ## 새 PC에서 저장소 복원하기
 
-1. 기존 PC의 `~/.config/dev/projects.toml`을 새 PC로 복사합니다. 복제할 저장소 항목에는 `remote = "https://github.com/example/widget.git"`처럼 HTTPS 주소가 있어야 하며, 없는 항목은 복제를 건너뜁니다. 이전 버전의 `dev sync export`로 만든 파일도 그대로 쓸 수 있습니다.
-2. 새 PC에서 파일을 둔 폴더로 이동해 `dev bootstrap --from projects.toml`로 복제할 경로를 확인합니다. 처음 설정하는 장치의 기본 루트는 `~/dev`, 편집기는 `code`입니다.
-3. `dev bootstrap --from projects.toml --apply`로 목록을 병합하고 누락된 저장소를 복제합니다. `dev doctor`로 결과를 확인하세요. 이미 설정한 PC에 목록을 합칠 때도 같은 명령을 씁니다.
+1. 기존 PC에서 `dev doctor --fix`를 실행해 `복제 정보 추가`로 표시된 저장소를 확인하고 `dev doctor --fix --apply`로 저장합니다. 이전 버전에서 등록해 `remote`가 없는 저장소에 origin 주소를 채우며, 이미 있는 `remote`는 바꾸지 않습니다. 같은 명령이 없는 개발 루트를 만들고 누락된 저장소도 복제합니다.
+2. 기존 PC의 `~/.config/dev/projects.toml`을 새 PC로 복사합니다. `remote`가 없는 항목은 복제를 건너뜁니다. 필요하면 `remote = "https://github.com/example/widget.git"`처럼 직접 적을 수 있습니다. 이전 버전의 `dev sync export`로 만든 파일도 그대로 쓸 수 있습니다.
+3. 새 PC에서 파일을 둔 폴더로 이동해 `dev bootstrap --from projects.toml`로 복제할 경로를 확인합니다. 처음 설정하는 장치의 기본 루트는 `~/dev`, 편집기는 `code`입니다.
+4. `dev bootstrap --from projects.toml --apply`로 목록을 병합하고 누락된 저장소를 복제합니다. `dev doctor`로 결과를 확인하세요. 이미 설정한 PC에 목록을 합칠 때도 같은 명령을 씁니다.
 
 내보낸 목록에는 저장소 주소와 상대 경로가 들어갑니다. 커밋하지 않은 변경, 푸시하지 않은 커밋, 장치별 설정은 별도로 옮기세요. 인증이 필요한 저장소는 직접 복제하거나 `--mirror-dir`로 로컬 미러를 지정하세요. 기존 경로와 충돌하면 경로를 확인한 뒤 다시 실행합니다.
 

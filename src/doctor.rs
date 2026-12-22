@@ -400,7 +400,9 @@ pub fn run(
             None,
         );
         if repair {
+            let remotes = restore::remotes(&catalog, filter, apply)?;
             fix(&catalog, filter, mirror, apply, &mut report)?;
+            report.actions.get_or_insert_default().extend(remotes);
         } else {
             diagnose(&catalog, filter, &mut report);
         }

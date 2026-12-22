@@ -2,7 +2,7 @@ use crate::{
     Error, Result,
     catalog::{self, Catalog, Kind},
     cli::RestoreOptions,
-    remote, safe_fs,
+    edit, remote, safe_fs,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -74,7 +74,7 @@ fn restore_one(
     let Some(url) = &p.remote else {
         return Ok((
             "skipped",
-            "복제 정보 없음. projects.toml의 remote에 HTTPS 저장소 주소를 지정하세요.".into(),
+            "복제 정보 없음. 저장소가 있는 PC에서 dev doctor --fix --apply로 추가하거나 projects.toml의 remote에 HTTPS 주소를 지정하세요.".into(),
         ));
     };
     let config = catalog::config_dir()?;
@@ -150,6 +150,35 @@ pub fn actions(
     }
     Ok(actions)
 }
+
+// Fill in clone addresses for existing checkouts registered without one.
+pub fn remotes(catalog: &Catalog, filter: Option<&str>, apply: bool) -> Result<Vec<Action>> {
+    let mut actions = Vec::new();
+    let mut found = Vec::new();
+    for (name, p) in &catalog.projects {
+        if filter.is_some_and(|f| f != name)
+            || p.kind != Kind::Repo
+            || p.remote.is_some()
+            || !catalog.path(name).is_dir()
+        {
+            continue;
+        }
+        let (status, message) = match remote::discover(catalog.path(name)) {
+            Ok(url) => {
+                let message = format!("복제 정보 추가 {url}");
+                found.push((name.as_str(), url));
+                (if apply { "applied" } else { "planned" }, message)
+            }
+            Err(reason) => ("skipped", edit::remote_message(&Err(reason))),
+        };
+        actions.push(Action::new(Some(name), Ok((status, message))));
+    }
+    if apply && !found.is_empty() {
+        edit::add_remotes(&found)?;
+    }
+    Ok(actions)
+}
+
 pub fn clone_projects(name: Option<&str>, options: &RestoreOptions) -> Result<u8> {
     safe_fs::config(&catalog::config_dir()?)?;
     let actions = actions(

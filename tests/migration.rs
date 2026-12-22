@@ -206,6 +206,131 @@ fn two_computers_bootstrap_from_shared_list_and_repair() {
 }
 
 #[test]
+fn registered_origins_restore_on_another_computer() {
+    let (_tmp, base) = temp();
+    let old = Pc::new(&base, "old");
+    old.init();
+    let mirror = base.join("mirror");
+    let repo = |name: &str, origin: Option<&str>| {
+        let path = old.root.join(name);
+        fs::create_dir(&path).unwrap();
+        git(&path, &["init", "-q"]);
+        fs::write(path.join("data"), name).unwrap();
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-qm", "seed"]);
+        let bare = mirror.join(format!("github.com/example/{name}.git"));
+        fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        git(&path, &["clone", "--bare", "--no-hardlinks", ".", s(&bare)]);
+        if let Some(url) = origin {
+            git(&path, &["remote", "add", "origin", url]);
+        }
+        path
+    };
+    let url = |name: &str| format!("https://github.com/example/{name}.git");
+    let ssh = repo("ssh", Some("git@github.com:example/ssh.git"));
+    let token = repo(
+        "token",
+        Some("https://user:secret-sentinel@github.com/example/token.git"),
+    );
+    let local = repo("local", Some("../secret-sentinel"));
+    let bare = repo("bare", None);
+    let legacy = repo("legacy", Some(&url("legacy")));
+    git(&legacy, &["worktree", "add", "-qb", "linked", "../linked"]);
+    repo("kept", Some(&url("kept")));
+
+    let before = old.config_text();
+    let preview = old.run(&["add", s(&ssh), "--dry-run"], 0);
+    assert!(preview.contains(&url("ssh")), "{preview}");
+    assert_eq!(old.config_text(), before);
+    for (path, name) in [(&ssh, "ssh"), (&token, "token")] {
+        let out = old.run(&["add", s(path)], 0);
+        assert!(
+            out.contains(&url(name)) && !out.contains("secret-sentinel"),
+            "{out}"
+        );
+    }
+    for path in [&local, &bare] {
+        let out = old.run(&["add", s(path)], 0);
+        assert!(
+            out.contains("복제 정보 없음") && !out.contains("secret-sentinel"),
+            "{out}"
+        );
+    }
+
+    // Projects registered by an earlier version have no address yet.
+    let shared = format!(
+        "{}\n[projects.legacy] # 유지\nkind='repo'\npath='legacy'\n[projects.linked]\nkind='repo'\npath='linked'\n[projects.kept]\nkind='repo'\npath='kept'\nremote='https://host.example/team/kept.git'\n",
+        old.config_text().0
+    );
+    old.set(&shared);
+    let plan = old.run(&["doctor", "--fix"], 0);
+    assert!(
+        plan.contains(&format!(
+            "[planned] legacy  복제 정보 추가 {}",
+            url("legacy")
+        )) && plan.contains("[skipped] local  복제 정보 없음")
+            && !plan.contains("secret-sentinel"),
+        "{plan}"
+    );
+    assert_eq!(old.config_text().0, shared);
+    old.run(&["doctor", "legacy", "--fix", "--apply"], 0);
+    let one = old.config_text().0;
+    assert_eq!(one.matches(&url("legacy")).count(), 1);
+    let report: Value =
+        serde_json::from_str(&old.run(&["doctor", "--fix", "--apply", "--json"], 0)).unwrap();
+    assert!(
+        report["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["project"] == "linked" && a["status"] == "applied")
+    );
+    let filled = old.config_text().0;
+    assert_eq!(filled.matches(&url("legacy")).count(), 2);
+    assert!(filled.contains("[projects.legacy] # 유지"));
+    assert!(
+        filled.contains("https://host.example/team/kept.git") && !filled.contains(&url("kept"))
+    );
+    assert!(!filled.contains("secret-sentinel") && !filled.contains("user"));
+    old.run(&["doctor", "--fix", "--apply"], 0);
+    assert_eq!(old.config_text().0, filled);
+
+    old.run(&["remove", "kept"], 0);
+    let new = Pc::new(&base, "new");
+    let shared = old.config.join("projects.toml");
+    let list = base.join("copied.toml");
+    fs::copy(shared, &list).unwrap();
+    let out = new.run(
+        &[
+            "bootstrap",
+            "--root",
+            s(&new.root),
+            "--editor",
+            "git",
+            "--from",
+            s(&list),
+            "--mirror-dir",
+            s(&mirror),
+            "--apply",
+        ],
+        1,
+    );
+    for name in ["ssh", "token", "legacy"] {
+        let clone = new.root.join(name);
+        assert_eq!(read(&clone.join("data")), name, "{out}");
+        assert_eq!(
+            git(&clone, &["remote", "get-url", "origin"]).trim(),
+            url(name)
+        );
+    }
+    assert_eq!(read(&new.root.join("linked/data")), "legacy");
+    for name in ["local", "bare"] {
+        assert!(out.contains(&format!("[skipped] {name}  복제 정보 없음")));
+        assert!(!new.root.join(name).exists());
+    }
+}
+
+#[test]
 fn conflict_rejection_and_incremental_bootstrap_merge() {
     let (_tmp, base) = temp();
     let pc = Pc::new(&base, "home");

@@ -41,6 +41,43 @@ pub fn https(url: &str) -> Option<&str> {
     }
     Some(rest)
 }
+
+// Userinfo is dropped, never stored. SSH is mapped only for hosts whose HTTPS path is identical.
+fn portable_origin(raw: &str) -> Option<String> {
+    let (host, path) = if let Some(rest) = raw.strip_prefix("https://") {
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        (host, path)
+    } else {
+        let (host, path) = match raw.strip_prefix("git@") {
+            Some(rest) => rest.split_once(':')?,
+            None => raw.strip_prefix("ssh://git@")?.split_once('/')?,
+        };
+        ["github.com", "gitlab.com", "bitbucket.org"]
+            .iter()
+            .any(|h| host.eq_ignore_ascii_case(h))
+            .then_some((host, path))?
+    };
+    let url = format!("https://{host}/{}", path.trim_end_matches('/'));
+    https(&url)?;
+    Some(url)
+}
+
+/// HTTPS clone address of a local checkout. The error is a reason that never contains the raw origin.
+pub fn discover(path: &Path) -> std::result::Result<String, String> {
+    let actual = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    // Git cannot resolve relative worktree pointers below a verbatim path.
+    let actual = match actual.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(s) => PathBuf::from(s),
+        None => actual,
+    };
+    let raw = git()
+        .and_then(|program| origin(&actual, &program))
+        .map_err(|e| e.message)?
+        .ok_or("origin이 없습니다.")?;
+    portable_origin(&raw).ok_or_else(|| "지원하지 않는 origin 주소입니다.".into())
+}
+
 pub fn git() -> Result<PathBuf> {
     let p = platform::find_tool("git").map_err(Error::run)?;
     #[cfg(windows)]
@@ -237,4 +274,40 @@ pub fn clone_into(url: &str, mirror: Option<&Path>, stage: &Path) -> Result<Path
             .map_err(|_| Error::run("복제한 저장소에 origin을 설정할 수 없습니다."))?;
     }
     Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn origins_become_https_without_userinfo() {
+        const URL: &str = "https://github.com/example/widget.git";
+        for raw in [
+            URL,
+            "https://github.com/example/widget.git/",
+            "https://user@github.com/example/widget.git",
+            "https://user:secret@github.com/example/widget.git",
+            "https://user:s@cret@github.com/example/widget.git",
+            "git@github.com:example/widget.git",
+            "ssh://git@github.com/example/widget.git",
+        ] {
+            assert_eq!(portable_origin(raw).as_deref(), Some(URL), "{raw}");
+        }
+        for raw in [
+            "",
+            "http://github.com/example/widget.git",
+            "https://github.com:8443/example/widget.git",
+            "https://github.com/example/widget.git?token=secret",
+            "https://user:sec/ret@github.com/example/widget.git",
+            "https://a.example/x/y\0https://b.example/x/y",
+            "git@work-alias:example/widget.git",
+            "git@host.example:example/widget.git",
+            "ssh://git@github.com:22/example/widget.git",
+            "../widget.git",
+            "C:/mirror/widget.git",
+            "ext::sh -c secret",
+        ] {
+            assert_eq!(portable_origin(raw), None, "{raw}");
+        }
+    }
 }
