@@ -1,10 +1,10 @@
 name: Release
-# No pull_request trigger: fork PRs never run this workflow. Only a pushed v1.* or v2.* tag
+# No pull_request trigger: fork PRs never run this workflow. Only a pushed v1.*, v2.* or v3.* tag
 # reaches the publish job, the only job that reads DEV_RELEASE_SIGNING_SEED.
 on:
   workflow_dispatch:
   push:
-    tags: ['v1.*', 'v2.*']
+    tags: ['v1.*', 'v2.*', 'v3.*']
 permissions:
   contents: read
 jobs:
@@ -85,7 +85,7 @@ jobs:
           retention-days: 7
   publish:
     needs: native
-    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v1.') || startsWith(github.ref, 'refs/tags/v2.'))
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v1.') || startsWith(github.ref, 'refs/tags/v2.') || startsWith(github.ref, 'refs/tags/v3.'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write

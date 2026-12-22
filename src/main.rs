@@ -6,9 +6,7 @@ mod doctor;
 mod edit;
 mod environment;
 mod git;
-mod git_manage;
 mod init;
-mod integration;
 mod maintenance;
 mod platform;
 mod remote;
@@ -48,10 +46,6 @@ type Result<T> = std::result::Result<T, Error>;
 
 fn run(command: Commands) -> Result<u8> {
     match command {
-        Commands::Github { command, json } => {
-            return Ok(integration::github::run(command).print(json));
-        }
-        Commands::Orca { command, json } => return Ok(integration::orca::run(command).print(json)),
         Commands::Disk { name, json } => maintenance::run(name, false, false, false, json)?,
         Commands::Clean {
             name,
@@ -71,9 +65,6 @@ fn run(command: Commands) -> Result<u8> {
         }
         Commands::Recover { backup, mode } => backup::recover(backup.as_deref(), mode.apply)?,
         Commands::Backup { command } => backup::run(command)?,
-        Commands::Git { command } => return git_manage::batch(command),
-        Commands::Branch { command } => git_manage::branch(command)?,
-        Commands::Worktree { command } => git_manage::worktree(command)?,
         Commands::Dashboard { once } => server::dashboard::run(once)?,
         Commands::Config { name, command } => server::config(name, command)?,
         Commands::Env { command } => environment::run(command)?,
@@ -110,9 +101,6 @@ fn run(command: Commands) -> Result<u8> {
         } => return sync::bootstrap(from.as_deref(), root, editor, &options),
         Commands::List => catalog::Catalog::load()?.list(),
         Commands::Scan => return scan::run(&catalog::Catalog::load()?),
-        Commands::Status { name } => {
-            return status::run(&catalog::Catalog::load()?, name.as_deref());
-        }
         Commands::Add {
             path,
             name,
@@ -147,15 +135,6 @@ fn run(command: Commands) -> Result<u8> {
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(e)
-            if e.use_stderr()
-                && std::env::args_os()
-                    .nth(1)
-                    .is_some_and(|group| ["github", "gh", "orca"].iter().any(|s| group == *s)) =>
-        {
-            let report = integration::usage_error();
-            return ExitCode::from(report.print(std::env::args_os().any(|arg| arg == "--json")));
-        }
         // clap normally includes the unexpected argument in its diagnostic.
         Err(e) if e.use_stderr() && std::env::args_os().skip(1).take(2).eq(["env", "set"]) => {
             eprintln!(

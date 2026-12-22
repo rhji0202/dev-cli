@@ -16,17 +16,6 @@ dev open dm --dry-run
 
 공통 목록은 `~/.config/dev/projects.toml`, 이 장치의 개발 루트·편집기·경로 재정의는 같은 폴더의 `local.toml`에 저장합니다. `DEV_CONFIG_DIR`로 설정 폴더를 바꿀 수 있습니다. [공통 목록 예시](../examples/projects.toml) · [Windows 장치 설정](../examples/local.windows.toml) · [macOS 장치 설정](../examples/local.macos.toml)
 
-## Git 상태와 동기화
-
-`dev git status demo`는 브랜치와 변경 파일 수를 보여 줍니다. 앞서거나 뒤처진 커밋 수는 마지막으로 가져온 추적 참조 기준입니다.
-
-```sh
-dev git sync demo
-dev git sync demo --apply
-```
-
-첫 명령에서 계획을 확인하세요. 두 번째 명령은 upstream을 가져와 작업 상태를 다시 검사한 뒤 fast-forward가 가능할 때만 갱신합니다. 미커밋·미추적 파일이나 분기가 있으면 건너뜁니다. fetch는 120초 안에 끝나야 하지만, 작업 파일을 바꾸는 단계는 저장소가 반쯤 갱신되지 않도록 시간 제한 없이 끝까지 실행합니다. 브랜치와 연결 워크트리 작업도 기본값은 미리보기입니다. `dev branch create demo topic --apply`는 현재 커밋에 브랜치만 만들고 전환하지 않으므로 변경하거나 추적하지 않은 파일이 있어도 됩니다. 전환과 삭제는 작업 파일이 깨끗할 때만 합니다. 각 명령의 옵션은 `dev branch --help`와 `dev worktree --help`에서 확인하세요.
-
 ## 새 PC에서 저장소 복원하기
 
 1. 기존 PC에서 `dev doctor --fix`를 실행해 `복제 정보 추가`로 표시된 저장소를 확인하고 `dev doctor --fix --apply`로 저장합니다. 이전 버전에서 등록해 `remote`가 없는 저장소에 origin 주소를 채우며, 이미 있는 `remote`는 바꾸지 않습니다. 같은 명령이 없는 개발 루트를 만들고 누락된 저장소도 복제합니다.

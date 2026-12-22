@@ -895,12 +895,6 @@ fn completions_cover_the_command_tree() {
             "--dependencies",
             "backup",
             "--include-servers",
-            "github",
-            "gh",
-            "orca",
-            "checks",
-            "activate",
-            "--repo-id",
         ] {
             assert!(script.contains(token), "{shell}: {token}");
         }

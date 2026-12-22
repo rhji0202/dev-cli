@@ -585,10 +585,7 @@ fn interrupted_mutation_readonly_failure_and_concurrent_writers() {
     let outside = f._temp.path().join("external.code-workspace");
     fs::write(&outside, "{}").unwrap();
     f.run(&["add", outside.to_str().unwrap()], 0);
-    assert!(
-        f.run(&["status", "external"], 0)
-            .contains(outside.to_str().unwrap())
-    );
+    assert!(f.run(&["list"], 0).contains(outside.to_str().unwrap()));
     f.run(&["remove", "external"], 0);
     assert_eq!(fs::read_to_string(outside).unwrap(), "{}");
 
@@ -660,11 +657,12 @@ fn recover_verified_backup_keeps_valid_file_and_damaged_original() {
 }
 
 #[test]
-fn status_counts_files_renames_divergence_worktree_and_individual_errors() {
+fn dashboard_counts_files_renames_divergence_worktree_and_individual_errors() {
     let f = Fixture::new();
     let repo = f.repo("main");
     f.shared("[projects.repo]\npath='main'\nkind='repo'\naliases=['r']\n");
-    assert!(f.run(&["status", "R"], 0).contains("최초 커밋 전"));
+    let dashboard = || f.run(&["dashboard", "--once"], 0);
+    assert!(dashboard().contains("최초 커밋 전"));
     fs::write(repo.join("old.txt"), "old").unwrap();
     fs::write(repo.join("both.txt"), "base").unwrap();
     f.git(&repo, &["add", "."]);
@@ -684,7 +682,7 @@ fn status_counts_files_renames_divergence_worktree_and_individual_errors() {
         fs::write(repo.join("untracked").join(file), file).unwrap();
     }
     let index = fs::read(repo.join(".git/index")).unwrap();
-    let summary = f.run(&["status", "r"], 0);
+    let summary = dashboard();
     assert!(
         summary.contains("staged 2   unstaged 1   untracked 2")
             && summary.contains("ahead 1 behind 1"),
@@ -692,58 +690,118 @@ fn status_counts_files_renames_divergence_worktree_and_individual_errors() {
     );
     assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index);
     f.run(&["add", worktree.to_str().unwrap()], 0);
-    assert!(f.run(&["status", "linked"], 0).contains("other"));
+    assert!(dashboard().contains("\n  other   staged 0"));
     f.git(&worktree, &["checkout", "--detach", "-q"]);
-    assert!(f.run(&["status", "linked"], 0).contains("detached HEAD"));
     let other = f.root.join("team.code-workspace");
     fs::write(&other, "{}").unwrap();
     f.run(&["add", other.to_str().unwrap()], 0);
     let mut shared = config_pair(&f).0;
     shared.push_str("\n[projects.absent]\nkind='repo'\npath='missing'\n");
     fs::write(f.config.join("projects.toml"), shared).unwrap();
-    let all = f.run(&["status"], 1);
+    let all = dashboard();
     for field in [
-        "absent\t[오류]",
-        "repo\tmain",
-        "linked\tdetached HEAD",
-        "team\tworkspace",
+        "\n  조회 실패",
+        "\n  main   staged",
+        "\n  detached HEAD @",
+        "\n  VS Code 작업 공간",
     ] {
         assert!(all.contains(field), "{all}");
     }
-    f.run(&["status", "unknown"], 2);
 }
 
 #[test]
-fn sync_command_is_not_provided() {
+fn removed_commands_run_nothing() {
     let f = Fixture::new();
-    let before = fs::read_to_string(f.config.join("projects.toml")).unwrap();
+    let repo = f.repo("main");
+    f.git(&repo, &["commit", "--allow-empty", "-qm", "base"]);
+    f.shared("[projects.repo]\npath='main'\nkind='repo'\n");
+    let state = || {
+        (
+            config_pair(&f),
+            fs::read_dir(&f.config).unwrap().count(),
+            fs::read_dir(&f.root).unwrap().count(),
+            f.git(&repo, &["for-each-ref"]),
+            f.git(&repo, &["status", "--porcelain=v2", "--branch"]),
+        )
+    };
+    let before = state();
     for args in [
         &["sync"][..],
         &["sync", "export", "shared.toml", "--apply"],
         &["sync", "import", "shared.toml", "--apply"],
+        &["status"],
+        &["status", "repo"],
+        &["git", "status", "repo"],
+        &["git", "sync", "repo", "--apply"],
+        &["branch", "create", "repo", "topic", "--apply"],
+        &[
+            "worktree", "add", "repo", "tree", "topic", "--new", "--apply",
+        ],
+        &["github", "doctor", "--json"],
+        &["gh", "prs", "repo"],
+        &["orca", "activate", "repo", "main", "--apply"],
     ] {
-        let out = f.cmd().args(args).output().unwrap();
-        assert_eq!(out.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("'sync'"));
+        let out = f.cmd().current_dir(&f.root).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(error.contains(&format!("'{}'", args[0])), "{error}");
     }
-    assert_eq!(
-        fs::read_to_string(f.config.join("projects.toml")).unwrap(),
-        before
-    );
-    assert!(
-        !f.run(&["--help"], 0)
-            .lines()
-            .any(|l| l.trim_start().starts_with("sync "))
-    );
-    f.run(&["git", "sync", "--help"], 0);
-    f.run(&["bootstrap", "--help"], 0);
-    for shell in ["powershell", "zsh"] {
-        let script = f.run(&["completion", shell], 0);
+    assert_eq!(state(), before);
+
+    let help = f.run(&["--help"], 0);
+    let zsh = f.run(&["completion", "zsh"], 0);
+    let powershell = f.run(&["completion", "powershell"], 0);
+    for name in [
+        "sync", "status", "git", "branch", "worktree", "github", "gh", "orca",
+    ] {
         assert!(
-            !script.contains("'export'") && !script.contains("export:"),
-            "{shell}"
+            !help
+                .lines()
+                .any(|l| l.trim_start().starts_with(&format!("{name} "))),
+            "{help}"
+        );
+        // `workspace status` stays, so look for functions of top-level commands only.
+        assert!(
+            !zsh.contains(&format!("_dev__subcmd__{name}_commands")),
+            "{name}"
         );
     }
+    let tree: Value =
+        serde_json::from_str(powershell.lines().find(|l| l.starts_with('{')).unwrap()).unwrap();
+    let mut commands: Vec<_> = tree["commands"].as_object().unwrap().keys().collect();
+    commands.sort();
+    assert_eq!(
+        commands,
+        [
+            "add",
+            "backup",
+            "bootstrap",
+            "clean",
+            "clone",
+            "completion",
+            "config",
+            "dashboard",
+            "disk",
+            "doctor",
+            "down",
+            "env",
+            "help",
+            "init",
+            "list",
+            "logs",
+            "open",
+            "ports",
+            "ps",
+            "recover",
+            "remove",
+            "restart",
+            "scan",
+            "up",
+            "update",
+            "workspace",
+        ]
+    );
 }
 
 // The installed launcher runs the program as app-<hash>, which users never type.
