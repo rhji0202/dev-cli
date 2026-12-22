@@ -1,5 +1,22 @@
 # 변경 기록
 
+## 3.0.0
+
+서버 관리와 새 PC 복원에 집중하기 위해 Git, GitHub CLI, Orca와 겹치는 명령을 제거했습니다. 제거한 명령을 입력하면 아무것도 실행하지 않고 인자 오류(종료 코드 2)로 끝납니다. 나머지 명령의 동작과 설정 파일, 서버 기록, 백업 형식은 2.4.0과 같습니다.
+
+| 제거한 명령 | 대신 쓸 명령 |
+|---|---|
+| `dev status`, `dev git status` | 전체는 `dev dashboard --once`, 저장소 하나는 `git status -sb` |
+| `dev git sync` | `git pull --ff-only` |
+| `dev branch list`, `create`, `switch`, `delete` | `git branch -vv`, `git branch <이름>`, `git switch <이름>`, `git branch -d <이름>` |
+| `dev worktree list`, `add`, `remove` | `git worktree list`, `git worktree add <폴더> <브랜치>`, `git worktree remove <폴더>` |
+| `dev github`(`gh`) `doctor`, `repo` | `gh auth status`, `gh repo view` |
+| `dev github prs`, `pr`, `checks`, `issues` | `gh pr list`, `gh pr view <번호>`, `gh pr checks <번호>`, `gh issue list` |
+| `dev orca doctor`, `status` | `orca status`, `orca repo list` |
+| `dev orca workspaces`, `activate` | `orca worktree list`, `orca worktree activate --worktree <선택자>` |
+
+`git`과 `gh` 명령은 해당 저장소 폴더에서 실행하세요. 폴더는 `dev list`에서 확인할 수 있습니다. 제거한 명령과 달리 변경 명령은 `--apply` 없이 바로 실행됩니다.
+
 ## 2.4.0
 
 - 저장소 폴더나 그 하위 폴더에서 `dev up`, `dev down`, `dev restart`, `dev logs`의 이름을 생략하면 현재 폴더의 등록 프로젝트를 쓰고 그 이름을 표시합니다. 등록 경로가 겹치면 가장 안쪽 프로젝트를 고릅니다. 등록되지 않은 폴더이거나 하나로 정할 수 없으면 실행하지 않습니다. 이전에는 이름이 없으면 인자 오류였으므로, 이름을 변수로 넘기는 스크립트는 빈 값이 전달되지 않는지 확인하세요.

@@ -77,23 +77,6 @@ pub enum Commands {
         #[command(flatten)]
         mode: Mode,
     },
-    /// GitHub 저장소, PR, 검사와 이슈를 조회합니다
-    #[command(visible_alias = "gh")]
-    Github {
-        #[command(subcommand)]
-        command: Github,
-        /// 결과와 오류를 JSON으로 출력합니다
-        #[arg(long, global = true)]
-        json: bool,
-    },
-    /// 로컬 Orca의 등록과 작업 공간을 확인합니다
-    Orca {
-        #[command(subcommand)]
-        command: Orca,
-        /// 결과와 오류를 JSON으로 출력합니다
-        #[arg(long, global = true)]
-        json: bool,
-    },
     /// 프로젝트별 논리적 파일 크기를 집계합니다
     Disk {
         /// 프로젝트 이름 또는 별칭 (생략하면 전체)
@@ -120,21 +103,6 @@ pub enum Commands {
     Backup {
         #[command(subcommand)]
         command: Backup,
-    },
-    /// 등록한 저장소의 상태를 보거나 추적 브랜치와 동기화합니다
-    Git {
-        #[command(subcommand)]
-        command: Git,
-    },
-    /// 로컬 브랜치를 관리합니다
-    Branch {
-        #[command(subcommand)]
-        command: Branch,
-    },
-    /// 연결 워크트리를 관리합니다
-    Worktree {
-        #[command(subcommand)]
-        command: Worktree,
     },
     /// Git, 서버, TCP 포트와 설정 상태를 함께 봅니다
     Dashboard {
@@ -203,11 +171,6 @@ pub enum Commands {
     List,
     /// 개발 루트에서 Git 저장소와 VS Code 작업 공간을 찾습니다
     Scan,
-    /// 전체 또는 지정한 저장소의 로컬 Git 상태를 표시합니다
-    Status {
-        /// 프로젝트 이름 또는 별칭 (생략하면 전체)
-        name: Option<String>,
-    },
     /// Git 저장소나 .code-workspace 파일을 등록합니다
     Add {
         /// Git 저장소의 최상위 폴더 또는 .code-workspace 파일
@@ -278,142 +241,6 @@ pub enum Commands {
         /// HTTPS 대신 지정한 로컬 미러에서 복제합니다
         #[arg(long, requires = "fix")]
         mirror_dir: Option<PathBuf>,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum Github {
-    /// GitHub CLI 설치와 github.com의 활성 계정 인증을 점검합니다
-    Doctor,
-    /// origin에 연결된 저장소의 공개 범위와 기본 브랜치를 확인합니다
-    Repo {
-        /// 프로젝트 이름 또는 별칭
-        project: String,
-    },
-    /// 열린 PR을 최대 100개 조회합니다
-    Prs {
-        /// 프로젝트 이름 또는 별칭
-        project: String,
-    },
-    /// 번호로 지정한 PR의 상태와 브랜치를 확인합니다
-    Pr {
-        /// 프로젝트 이름 또는 별칭
-        project: String,
-        /// PR 번호
-        number: std::num::NonZeroU32,
-    },
-    /// 지정한 PR의 CI 검사 결과를 확인합니다
-    Checks {
-        /// 프로젝트 이름 또는 별칭
-        project: String,
-        /// PR 번호
-        number: std::num::NonZeroU32,
-    },
-    /// 열린 이슈를 최대 100개 조회합니다
-    Issues {
-        /// 프로젝트 이름 또는 별칭
-        project: String,
-    },
-}
-
-#[derive(clap::Args)]
-pub struct OrcaTarget {
-    /// dev에 등록한 프로젝트 이름 또는 별칭
-    pub project: String,
-    /// 후보 중 사용할 Orca 등록 ID
-    #[arg(long)]
-    pub repo_id: Option<String>,
-}
-
-#[derive(Subcommand)]
-pub enum Orca {
-    /// 로컬 Orca CLI와 런타임의 등록 목록 접근을 점검합니다
-    Doctor,
-    /// 프로젝트의 실제 경로로 Orca 등록을 찾습니다
-    Status(OrcaTarget),
-    /// 선택한 등록에 연결된 작업 공간 ID, 경로와 브랜치를 표시합니다
-    Workspaces(OrcaTarget),
-    /// 작업 공간 열기를 미리 봅니다. 실제 요청에는 --apply가 필요합니다
-    Activate {
-        #[command(flatten)]
-        target: OrcaTarget,
-        /// workspaces에 표시된 ID, 경로 또는 브랜치
-        workspace: String,
-        #[command(flatten)]
-        mode: Mode,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum Git {
-    /// 이름을 생략하면 전체 목록의 로컬 상태를 봅니다
-    Status {
-        /// 프로젝트 이름 또는 별칭 (생략하면 전체)
-        name: Option<String>,
-    },
-    /// 깨끗한 추적 브랜치를 fetch 후 fast-forward 합니다
-    Sync {
-        /// 프로젝트 이름 또는 별칭 (생략하면 전체)
-        name: Option<String>,
-        #[command(flatten)]
-        mode: Mode,
-    },
-}
-
-#[derive(clap::Args)]
-pub struct BranchTarget {
-    /// 프로젝트 이름 또는 별칭
-    pub name: String,
-    /// 로컬 브랜치 이름
-    pub branch: String,
-    #[command(flatten)]
-    pub mode: Mode,
-}
-
-#[derive(Subcommand)]
-pub enum Branch {
-    /// 로컬 브랜치와 체크아웃 경로를 봅니다
-    List {
-        /// 프로젝트 이름 또는 별칭
-        name: String,
-    },
-    /// 현재 커밋에서 로컬 브랜치를 만듭니다. 전환하지 않으며 작업 파일은 그대로 둡니다
-    Create(BranchTarget),
-    /// 기존 로컬 브랜치로 전환합니다
-    Switch(BranchTarget),
-    /// 병합되었고 사용 중이지 않은 로컬 브랜치를 삭제합니다
-    Delete(BranchTarget),
-}
-
-#[derive(Subcommand)]
-pub enum Worktree {
-    /// 기본 및 연결 워크트리 경로와 브랜치를 봅니다
-    List {
-        /// 프로젝트 이름 또는 별칭
-        name: String,
-    },
-    /// 기존 브랜치 또는 --new로 새 브랜치를 연결합니다
-    Add {
-        /// 프로젝트 이름 또는 별칭
-        name: String,
-        /// 새로 만들 워크트리 폴더 (기존 상위 폴더 아래, .. 사용 불가)
-        path: PathBuf,
-        /// 연결할 브랜치 이름
-        branch: String,
-        /// 현재 커밋에서 새 브랜치를 만들어 연결합니다
-        #[arg(long)]
-        new: bool,
-        #[command(flatten)]
-        mode: Mode,
-    },
-    /// 브랜치를 보존하고 깨끗한 연결 워크트리만 제거합니다
-    Remove {
-        /// 프로젝트 이름 또는 별칭
-        name: String,
-        /// 제거할 연결 워크트리의 폴더
-        path: PathBuf,
-        #[command(flatten)]
-        mode: Mode,
     },
 }
 

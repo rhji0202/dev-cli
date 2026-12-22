@@ -1,4 +1,4 @@
-# 개발 서버와 외부 도구 연동
+# 개발 서버
 
 ## 서버 시작과 종료
 
@@ -57,20 +57,3 @@ dev up demo-db
 여러 서버를 함께 시작하려면 등록한 프로젝트나 추가 서버를 `dev workspace create web demo-api demo-web`처럼 그룹으로 묶으세요. `dev workspace up web`으로 시작하고 `dev workspace status web`으로 상태를 봅니다. `dev workspace down web`은 그 그룹이 시작한 서버만 종료합니다.
 
 그룹에 프로젝트를 넣으면 `dev up <프로젝트>`와 같은 서버를 시작합니다. compose 서비스는 누가 시작했는지 기록이 없으므로 그룹의 `down`과 `restart`, 시작 실패 때의 되돌리기가 종료하지 않습니다. 종료하려면 `dev down <서비스 이름>`을 쓰세요.
-
-## GitHub에서 PR 확인하기
-
-Git과 GitHub CLI(`gh`)가 PATH에 있고 github.com 계정이 인증돼 있어야 합니다. 대상은 등록된 로컬 저장소의 github.com origin으로 정해집니다.
-
-```sh
-dev gh doctor
-dev gh prs demo
-```
-
-목록에서 확인한 PR 번호가 12라면 `dev gh checks demo 12`로 검사 상태를 봅니다. GitHub 조회 명령은 읽기 전용이며 `--json`을 지원합니다.
-
-## Orca 작업 공간 열기
-
-Orca CLI가 PATH에 있고 로컬 Orca가 실행 중이어야 합니다. `dev orca doctor`로 연결을 점검한 뒤 `dev orca workspaces demo`에서 작업 공간을 찾으세요.
-
-목록에 `main` 브랜치가 있으면 `dev orca activate demo main`으로 대상을 미리 보고 `--apply`를 붙여 활성화를 요청합니다. 등록 후보가 여럿이면 `--repo-id`로 등록을 지정하고, 브랜치 이름이 겹치면 작업 공간 ID를 사용하세요.

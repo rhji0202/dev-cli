@@ -1,23 +1,18 @@
-use crate::{
-    Result,
-    catalog::{Catalog, Kind},
-    git, platform,
-};
+use crate::{git, platform};
 use std::{fs, path::Path};
 
 #[derive(Default)]
-pub(crate) struct Summary<'a> {
-    pub branch: &'a [u8],
-    pub oid: &'a [u8],
-    pub upstream: Option<&'a [u8]>,
-    pub divergence: Option<&'a [u8]>,
-    pub staged: usize,
-    pub unstaged: usize,
-    pub untracked: usize,
-    pub ignored: usize,
+struct Summary<'a> {
+    branch: &'a [u8],
+    oid: &'a [u8],
+    upstream: Option<&'a [u8]>,
+    divergence: Option<&'a [u8]>,
+    staged: usize,
+    unstaged: usize,
+    untracked: usize,
 }
 
-pub(crate) fn parse(bytes: &[u8]) -> std::result::Result<Summary<'_>, String> {
+fn parse(bytes: &[u8]) -> std::result::Result<Summary<'_>, String> {
     let mut status = Summary::default();
     let mut records = bytes.split(|&b| b == 0);
     while let Some(record) = records.next() {
@@ -31,8 +26,6 @@ pub(crate) fn parse(bytes: &[u8]) -> std::result::Result<Summary<'_>, String> {
             status.divergence = Some(ab);
         } else if record.starts_with(b"? ") {
             status.untracked += 1;
-        } else if record.starts_with(b"! ") {
-            status.ignored += 1;
         } else if matches!(record.first(), Some(b'1' | b'2' | b'u')) {
             let xy = record.get(2..4).ok_or("Git 상태 레코드 오류")?;
             status.staged += usize::from(xy[0] != b'.');
@@ -48,7 +41,7 @@ pub(crate) fn parse(bytes: &[u8]) -> std::result::Result<Summary<'_>, String> {
     Ok(status)
 }
 
-pub(crate) fn describe(status: &Summary<'_>) -> std::result::Result<String, String> {
+fn describe(status: &Summary<'_>) -> std::result::Result<String, String> {
     let branch = if status.branch == b"(detached)" {
         format!(
             "detached HEAD @ {}",
@@ -80,14 +73,6 @@ pub(crate) fn describe(status: &Summary<'_>) -> std::result::Result<String, Stri
         "{branch}{initial}   staged {}   unstaged {}   untracked {}   {tracking}",
         status.staged, status.unstaged, status.untracked
     ))
-}
-
-pub(crate) fn records(
-    git: &Path,
-    path: &Path,
-    ignored: bool,
-) -> std::result::Result<Vec<u8>, String> {
-    read_records(filtered_command(git, path)?, path, ignored)
 }
 
 fn filtered_command(git: &Path, path: &Path) -> std::result::Result<std::process::Command, String> {
@@ -126,7 +111,6 @@ fn filtered_command(git: &Path, path: &Path) -> std::result::Result<std::process
 fn read_records(
     mut cmd: std::process::Command,
     path: &Path,
-    ignored: bool,
 ) -> std::result::Result<Vec<u8>, String> {
     cmd.args([
         "status",
@@ -138,9 +122,6 @@ fn read_records(
         "--ignore-submodules=none",
         "--renames",
     ]);
-    if ignored {
-        cmd.arg("--ignored=matching");
-    }
     platform::capture(&mut cmd, std::time::Duration::from_secs(60), usize::MAX)
         .map_err(|e| format!("{}: git status 실패 ({e})", path.display()))
 }
@@ -153,60 +134,5 @@ pub(crate) fn inspect(git: &Path, path: &Path) -> std::result::Result<String, St
         root.join().expect("Git root worker")?;
         cmd
     })?;
-    describe(&parse(&read_records(cmd, &actual, false)?)?)
-}
-
-pub fn run(catalog: &Catalog, name: Option<&str>) -> Result<u8> {
-    let filter = name
-        .map(|n| catalog.lookup(n).map(|(key, _)| key))
-        .transpose()?;
-    let entries: Vec<_> = catalog
-        .projects
-        .iter()
-        .filter(|(key, _)| filter.is_none_or(|name| name == key.as_str()))
-        .collect();
-    let git = entries
-        .iter()
-        .any(|(_, p)| p.kind == Kind::Repo)
-        .then(|| platform::find_tool("git"));
-    let inspect_one = |(key, project): &(&String, &crate::catalog::Project)| {
-        let path = catalog.path(key);
-        project.kind.check(path).and_then(|()| match project.kind {
-            Kind::Workspace => Ok(format!("workspace   {}", path.display())),
-            Kind::Repo => match git.as_ref().expect("repository selected") {
-                Ok(program) => inspect(program, path),
-                Err(error) => Err(error.clone()),
-            },
-        })
-    };
-    let mut failed = false;
-    // Bounded fan-out keeps the number of Git processes independent of catalog size.
-    for batch in entries.chunks(4) {
-        let results = if batch.len() == 1 {
-            vec![inspect_one(&batch[0])]
-        } else {
-            std::thread::scope(|scope| {
-                batch
-                    .iter()
-                    .map(|entry| scope.spawn(|| inspect_one(entry)))
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(|task| task.join().expect("status worker"))
-                    .collect()
-            })
-        };
-        for ((key, _), result) in batch.iter().zip(results) {
-            match result {
-                Ok(summary) => println!("{key}\t{summary}"),
-                Err(error) => {
-                    println!("{key}\t[오류] {error}");
-                    failed = true;
-                }
-            }
-        }
-    }
-    if catalog.projects.is_empty() {
-        println!("등록된 대상이 없습니다.");
-    }
-    Ok(u8::from(failed))
+    describe(&parse(&read_records(cmd, &actual)?)?)
 }

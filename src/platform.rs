@@ -1,5 +1,5 @@
 use crate::catalog::Kind;
-pub use dev_cli::process::{Captured, capture_streams};
+pub use dev_cli::process::capture_streams;
 use std::{
     env, fs,
     path::{Path, PathBuf},

@@ -34,7 +34,7 @@ Git과 편집기(기본값은 VS Code)를 준비한 뒤 새 터미널을 여세�
 
 ## 더 알아보기
 
-- [프로젝트 등록, Git 동기화, 새 PC로 이전과 백업](docs/projects.md)
-- [개발 서버, 포트, GitHub·Orca 연동](docs/servers-and-integrations.md)
+- [프로젝트 등록, 새 PC로 이전과 백업](docs/projects.md)
+- [개발 서버와 포트](docs/servers.md)
 - [수동 설치, 서명 검증과 이전 버전 복구](release/INSTALL.md)
 - [소스 빌드와 테스트](docs/development.md) · [변경 기록](CHANGELOG.md)

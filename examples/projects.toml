@@ -1,7 +1,7 @@
 version = 1
 
 # dev scan으로 실제 경로를 찾은 뒤 dev add로 등록할 수 있습니다.
-# 아래 등록 예시와 동일한 이름·별칭으로 상태 확인: dev status wg
+# 아래 등록 예시와 동일한 이름·별칭으로 경로 확인: dev open wg --dry-run
 
 [projects.widget]
 kind = "repo"
