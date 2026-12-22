@@ -1,7 +1,7 @@
 use crate::{
     Error, Result,
     catalog::{self, Catalog, Kind},
-    scan,
+    scan, server,
     storage::{self, Snapshot},
 };
 use std::{
@@ -89,6 +89,7 @@ pub fn add(path: &Path, name: Option<String>, aliases: Vec<String>, dry: bool) -
     } else {
         std::path::absolute(path).map_err(|e| Error::run(e.to_string()))?
     };
+    let dir = catalog::config_dir()?;
     change(dry, |catalog, shared, local| {
         let (actual, kind) = scan::validate(&input, &mut None)?;
         if let Some(owner) = scan::Registered::new(catalog)?.owner(&input, &actual) {
@@ -110,6 +111,11 @@ pub fn add(path: &Path, name: Option<String>, aliases: Vec<String>, dry: bool) -
             }
             if catalog.owner(id).is_some() || !names.insert(id.to_lowercase()) {
                 return Err(Error::config(format!("이름 또는 별칭 충돌: {id}")));
+            }
+            if let Some(project) = server::server_project(&dir, id)? {
+                return Err(Error::config(format!(
+                    "이름 또는 별칭이 {project}의 추가 서버와 겹칩니다: {id}. --name이나 --alias로 다른 이름을 지정하세요."
+                )));
             }
         }
         let relative = actual

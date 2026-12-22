@@ -76,6 +76,11 @@ pub fn run(command: Env) -> Result<()> {
             for k in vars.keys() {
                 println!("{k}=********");
             }
+            if let Some((project, vars)) = crate::server::inherited(&catalog, &dir, &key)? {
+                for k in vars.keys() {
+                    println!("{k}=******** (프로젝트 {project})");
+                }
+            }
             return Ok(());
         }
         Env::Set {

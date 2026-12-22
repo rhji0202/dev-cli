@@ -402,6 +402,137 @@ fn named_servers_share_a_project() {
     f.run(&["up", "web-api"], false);
 }
 
+// A project name means the same servers in a group as in `dev up`.
+#[test]
+fn group_starts_the_same_servers_as_the_project() {
+    let f = Fixture::new();
+    let docker = FakeDocker::new(&f);
+    fs::write(
+        f.project.join("package.json"),
+        r#"{"scripts":{"dev":"node server.js"}}"#,
+    )
+    .unwrap();
+    let own = fs::read_to_string(f.config.join("servers.toml")).unwrap();
+    let named = own.replace(
+        "[servers.test-app]",
+        "[servers.web-api]\nproject='test-app'",
+    );
+    let db = "[servers.web-db]\nproject='test-app'\ncompose='db'\n";
+    fs::write(f.config.join("servers.toml"), format!("{named}{db}")).unwrap();
+    // A server that is also listed by itself starts once.
+    docker.run(&f, &["workspace", "create", "grp", "ta", "web-api"], true);
+    let plan = docker.run(&f, &["workspace", "up", "grp", "--dry-run"], true);
+    assert!(
+        plan.matches("web-api: up").count() == 1
+            && plan.contains("web-db: up")
+            && !plan.contains("test-app"),
+        "{plan}"
+    );
+    assert!(docker.calls().is_empty());
+
+    docker.run(&f, &["workspace", "up", "grp"], true);
+    let first = probe(f.port).unwrap();
+    assert!(docker.calls().contains("compose up -d --wait"));
+    fs::write(&docker.ps, r#"{"Service":"db","State":"running"}"#).unwrap();
+    let ps = docker.run(&f, &["ps"], true);
+    assert!(ps.contains("test-app\trunning\t"), "{ps}");
+    // The group owns the project's servers, so the project cannot leave it while they run.
+    let edit = docker.run(
+        &f,
+        &["workspace", "edit", "grp", "web-api", "--dry-run"],
+        true,
+    );
+    assert!(edit.contains("grp: web-api"), "{edit}");
+    let removed = docker.run(&f, &["workspace", "remove", "grp"], false);
+    assert!(removed.contains("web-api"), "{removed}");
+    docker.run(&f, &["workspace", "restart", "grp"], true);
+    assert_ne!(probe(f.port).unwrap(), first);
+    // Ownership of a compose service is unknown, so the group leaves it running.
+    let down = docker.run(&f, &["workspace", "down", "grp"], true);
+    assert!(down.contains("web-db: compose 서비스 유지"), "{down}");
+    assert!(probe(f.port).is_none() && !docker.calls().contains("compose stop"));
+
+    // With its own server configured, the project starts that server as well.
+    fs::write(f.config.join("servers.toml"), format!("{own}{db}")).unwrap();
+    docker.run(&f, &["workspace", "edit", "grp", "ta"], true);
+    let plan = docker.run(&f, &["workspace", "up", "grp", "--dry-run"], true);
+    assert!(
+        plan.contains("test-app: up") && plan.contains("web-db: up"),
+        "{plan}"
+    );
+}
+
+#[test]
+fn project_variables_reach_its_servers() {
+    let f = Fixture::new();
+    let own = fs::read_to_string(f.config.join("servers.toml")).unwrap();
+    let named = own.replace(
+        "[servers.test-app]",
+        "[servers.web-api]\nproject='test-app'",
+    );
+    fs::write(f.config.join("servers.toml"), named).unwrap();
+    f.run(&["workspace", "create", "grp", "web-api"], true);
+    let expect = |start: &[&str], stop: &[&str], value: &str| {
+        checked(
+            f.cmd()
+                .args(start)
+                .env("DEV_CLI_FIXTURE_EXPECT_SECRET", value)
+                .output()
+                .unwrap(),
+            true,
+        );
+        let logs = f.run(&["logs", "web-api"], true);
+        assert!(!logs.contains(value), "{logs}");
+        f.run(stop, true);
+    };
+    set_variable(&f, "ta", "API_TOKEN", "project-value-1");
+    let list = f.run(&["env", "list", "web-api"], true);
+    assert!(
+        list.contains("API_TOKEN=******** (프로젝트 test-app)"),
+        "{list}"
+    );
+    expect(&["up", "ta"], &["down", "ta"], "project-value-1");
+    expect(
+        &["workspace", "up", "grp"],
+        &["workspace", "down", "grp"],
+        "project-value-1",
+    );
+    // A variable set on the server wins, also when only its case differs.
+    f.run(&["env", "remove", "ta", "API_TOKEN"], true);
+    set_variable(&f, "ta", "Api_Token", "ignored-value-1");
+    set_variable(&f, "web-api", "API_TOKEN", "server-value-22");
+    let list = f.run(&["env", "list", "web-api"], true);
+    assert!(!list.contains("프로젝트"), "{list}");
+    expect(&["up", "web-api"], &["down", "ta"], "server-value-22");
+    assert!(!f.run(&["env", "list", "ta"], true).contains("web-api"));
+}
+
+#[test]
+fn add_rejects_names_of_additional_servers() {
+    let f = Fixture::new();
+    let servers = f.config.join("servers.toml");
+    let mut text = fs::read_to_string(&servers).unwrap();
+    text.push_str("[servers.web-api]\nproject='test-app'\nprogram='git'\n");
+    fs::write(servers, text).unwrap();
+    let other = f.project.parent().unwrap().join("api.code-workspace");
+    fs::write(&other, "{}").unwrap();
+    let path = other.to_str().unwrap();
+    for name in [
+        &["--name", "WEB-api"][..],
+        &["--name", "api", "--alias", "web-api"],
+    ] {
+        for dry in [&["--dry-run"][..], &[]] {
+            let out = f.run(&[&["add", path], name, dry].concat(), false);
+            assert!(
+                out.contains("추가 서버") && out.contains("test-app"),
+                "{out}"
+            );
+        }
+    }
+    f.run(&["config", "web-api"], true);
+    f.run(&["add", path], true);
+}
+
 #[test]
 fn completions_cover_the_command_tree() {
     let f = Fixture::new();

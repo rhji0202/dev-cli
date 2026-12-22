@@ -1,6 +1,7 @@
 use crate::{
     Error, Result,
     catalog::{self, Catalog, Kind},
+    environment::{self, Variables},
     platform, storage,
 };
 use serde::{Deserialize, Serialize};
@@ -185,6 +186,37 @@ pub(super) fn project_servers(catalog: &Catalog, dir: &Path, project: &str) -> R
         .collect();
     names.sort_by_key(|name| (!compose.contains(name), name != project, name.clone()));
     Ok(names)
+}
+
+/// The project of an additional server and the project variables the server receives. A variable
+/// set on the server itself wins; key case is ignored, as in env.toml.
+pub fn inherited(catalog: &Catalog, dir: &Path, name: &str) -> Result<Option<(String, Variables)>> {
+    if catalog.owner(name) == Some(name) {
+        return Ok(None);
+    }
+    let text = storage::device_text(dir, FILE)?;
+    let (project, _) = configured(catalog, name, text.as_deref())?;
+    let own = environment::variables(dir, name)?;
+    let mut variables = environment::variables(dir, &project)?;
+    variables.retain(|key, _| !own.keys().any(|k| k.eq_ignore_ascii_case(key)));
+    Ok(Some((project, variables)))
+}
+
+/// Environment variables a server starts with.
+pub(super) fn variables(catalog: &Catalog, dir: &Path, name: &str) -> Result<Variables> {
+    let mut variables = environment::variables(dir, name)?;
+    if let Some((_, project)) = inherited(catalog, dir, name)? {
+        variables.extend(project);
+    }
+    Ok(variables)
+}
+
+/// The project of an additional server with this name, ignoring case.
+pub fn server_project(dir: &Path, name: &str) -> Result<Option<String>> {
+    Ok(parse(storage::device_text(dir, FILE)?.as_deref())?
+        .into_iter()
+        .find(|(key, _)| key.to_lowercase() == name.to_lowercase())
+        .and_then(|(_, entry)| entry.project))
 }
 
 /// Whether a project has no servers.toml entry of its own. With named servers, such a project

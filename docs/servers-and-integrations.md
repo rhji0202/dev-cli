@@ -23,7 +23,7 @@ dev down demo
 
 ### 한 저장소의 여러 서버 (모노레포)
 
-저장소는 한 번만 등록하고, 하위 앱마다 이름 있는 서버를 추가하세요. 서버 이름은 등록된 프로젝트 이름이나 별칭과 겹치지 않아야 하며, `--cwd`는 그 프로젝트 기준의 상대 경로입니다.
+저장소는 한 번만 등록하고, 하위 앱마다 이름 있는 서버를 추가하세요. 서버 이름은 등록된 프로젝트 이름이나 별칭과 겹치지 않아야 하고(`dev add`도 추가 서버와 겹치는 이름과 별칭을 거부합니다), `--cwd`는 그 프로젝트 기준의 상대 경로입니다.
 
 ```sh
 dev add C:\Example\demo
@@ -46,11 +46,15 @@ dev config demo-db set --project demo --compose mariadb --port 3306
 dev up demo-db
 ```
 
-`dev up`은 `docker compose up -d --wait <서비스>`, `dev down`은 `docker compose stop <서비스>`, `dev logs`는 `docker compose logs`를 실행하고, `dev ps`는 `docker compose ps`로 상태와 공개 포트를 표시합니다. 컨테이너는 Docker가 관리하므로 `--port`는 표시용이며 포트 소유 확인은 하지 않습니다. compose 서비스는 `dev workspace` 그룹에 넣을 수 없습니다.
+`dev up`은 `docker compose up -d --wait <서비스>`, `dev down`은 `docker compose stop <서비스>`, `dev logs`는 `docker compose logs`를 실행하고, `dev ps`는 `docker compose ps`로 상태와 공개 포트를 표시합니다. 컨테이너는 Docker가 관리하므로 `--port`는 표시용이며 포트 소유 확인은 하지 않습니다. compose 서비스는 `dev workspace` 그룹에 직접 넣을 수 없고, 소속 프로젝트를 넣으면 함께 시작됩니다.
 
 환경 변수가 필요하면 터미널에서 `dev env set demo API_TOKEN`을 실행하고 숨김 입력란에 값을 입력하세요. 값은 사용자 설정 폴더의 **평문 `env.toml`**에 저장되므로 사용자만 접근할 수 있는 폴더를 쓰세요. `dev env list demo`로 등록한 키를 확인한 뒤 `dev restart demo`로 서버에 적용합니다. 환경 변수가 있는 서버의 출력도 로그에 저장되며, 8바이트 이상인 값은 줄 단위로 `********`로 가려집니다. 더 짧은 값은 가려지지 않습니다.
 
+프로젝트에 설정한 환경 변수는 그 프로젝트의 추가 서버와 compose 명령에도 전달됩니다. 같은 이름을 `dev env set demo-api API_TOKEN`처럼 서버에 직접 설정하면 그 값을 씁니다. `dev env list demo-api`는 프로젝트에서 받는 키를 `(프로젝트 demo)`로 표시합니다.
+
 여러 서버를 함께 시작하려면 등록한 프로젝트나 추가 서버를 `dev workspace create web demo-api demo-web`처럼 그룹으로 묶으세요. `dev workspace up web`으로 시작하고 `dev workspace status web`으로 상태를 봅니다. `dev workspace down web`은 그 그룹이 시작한 서버만 종료합니다.
+
+그룹에 프로젝트를 넣으면 `dev up <프로젝트>`와 같은 서버를 시작합니다. compose 서비스는 누가 시작했는지 기록이 없으므로 그룹의 `down`과 `restart`, 시작 실패 때의 되돌리기가 종료하지 않습니다. 종료하려면 `dev down <서비스 이름>`을 쓰세요.
 
 ## GitHub에서 PR 확인하기
 
