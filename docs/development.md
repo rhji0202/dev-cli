@@ -18,4 +18,4 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --release --locked
 ```
 
-Node와 npm을 준비하면 `cargo test --release --locked -- --include-ignored`로 개발 서버 테스트까지 실행할 수 있습니다. 릴리스 자산 생성과 서명 절차는 [배포 담당자 안내](../release/INSTALL.md#배포-담당자)를 참고하세요.
+Node와 npm을 준비하면 `cargo test --release --locked -- --include-ignored`로 개발 서버 테스트와 1분 넘게 걸리는 Git 테스트까지 실행할 수 있습니다. 릴리스 자산 생성과 서명 절차는 [배포 담당자 안내](../release/INSTALL.md#배포-담당자)를 참고하세요.

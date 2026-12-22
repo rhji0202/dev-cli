@@ -1,4 +1,4 @@
-use super::{Repo, execute, predicate};
+use super::{Repo, mutate, predicate};
 use crate::{Error, Result, status};
 
 type Outcome = (bool, String);
@@ -193,7 +193,7 @@ pub(super) fn run(repo: &Repo<'_>, apply: bool) -> Result<Outcome> {
     if !ancestor(repo, "HEAD", &oid)? {
         return Ok(skip("fast-forward 불가"));
     }
-    execute(
+    mutate(
         repo.command().args([
             "-c",
             &format!("branch.{branch}.mergeOptions="),

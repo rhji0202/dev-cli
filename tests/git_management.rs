@@ -426,3 +426,55 @@ fn branch_lifecycle_and_worktree_protection() {
         }
     }
 }
+
+// A slow checkout, such as LFS or a large repository, must not be stopped halfway.
+#[test]
+#[ignore = "takes over a minute"]
+fn changes_outlast_the_query_time_limit() {
+    let slow = |lab: &Lab| {
+        lab.git(
+            &lab.repo,
+            &["config", "filter.slow.smudge", "sleep 62; cat"],
+        );
+        lab.git(&lab.repo, &["config", "filter.slow.clean", "cat"]);
+    };
+    let add = |lab: &Lab, dir: &Path| {
+        fs::write(dir.join(".gitattributes"), "slow filter=slow\n").unwrap();
+        fs::write(dir.join("slow"), "content").unwrap();
+        fs::write(dir.join("tracked"), "updated").unwrap();
+        lab.git(dir, &["add", "."]);
+        lab.git(dir, &["commit", "-m", "slow file"]);
+    };
+    let checked_out = |lab: &Lab, dir: &Path| {
+        assert_eq!(fs::read_to_string(dir.join("slow")).unwrap(), "content");
+        assert_eq!(lab.git(dir, &["status", "--porcelain"]), "");
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let lab = Lab::new();
+            let peer = lab.seed_remote();
+            add(&lab, &peer);
+            lab.advance(&peer);
+            slow(&lab);
+            let result = lab.dev(&["git", "sync", "team", "--apply"], 0);
+            assert!(result.contains("[갱신]"), "{result}");
+            checked_out(&lab, &lab.repo);
+        });
+        for worktree in [false, true] {
+            scope.spawn(move || {
+                let lab = Lab::new();
+                lab.git(&lab.repo, &["switch", "-c", "topic"]);
+                add(&lab, &lab.repo);
+                lab.git(&lab.repo, &["switch", "main"]);
+                slow(&lab);
+                if worktree {
+                    lab.dev(&["worktree", "add", "team", "tree", "topic", "--apply"], 0);
+                    checked_out(&lab, &lab.base.join("tree"));
+                } else {
+                    lab.dev(&["branch", "switch", "team", "topic", "--apply"], 0);
+                    checked_out(&lab, &lab.repo);
+                }
+            });
+        }
+    });
+}

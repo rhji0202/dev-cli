@@ -249,6 +249,12 @@ fn registered_origins_restore_on_another_computer() {
             "{out}"
         );
     }
+    let servers = old.config.join("servers.toml");
+    fs::write(&servers, "[servers.legacy]\nproject='ssh'\nprogram='git'\n").unwrap();
+    let before = old.config_text();
+    assert!(old.run(&["add", s(&legacy)], 2).contains("추가 서버"));
+    assert_eq!(old.config_text(), before);
+    fs::remove_file(servers).unwrap();
     for path in [&local, &bare] {
         let out = old.run(&["add", s(path)], 0);
         assert!(

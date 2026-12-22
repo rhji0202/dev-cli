@@ -33,7 +33,7 @@ struct Installer {
     public_key: Option<String>,
 }
 #[derive(Parser)]
-#[command(name = "dev")]
+#[command(name = "dev", bin_name = "dev")]
 struct Managed {
     #[command(subcommand)]
     command: Commands,
