@@ -28,6 +28,11 @@ pub fn run(once: bool) -> Result<()> {
                 ("unknown", "?".into())
             };
             let settings = match plan::resolve(&catalog, name, &dir) {
+                _ if named.iter().any(|(_, p)| p == name)
+                    && plan::implicit(&catalog, &dir, name).unwrap_or_default() =>
+                {
+                    "추가 서버만 실행".into()
+                }
                 Ok(p) => format!(
                     "{}{}",
                     match (&p.compose, p.auto) {
@@ -38,12 +43,6 @@ pub fn run(once: bool) -> Result<()> {
                     p.port
                         .map_or_else(String::new, |port| format!(" · 예상 TCP {port}"))
                 ),
-                Err(_)
-                    if named.iter().any(|(_, p)| p == name)
-                        && plan::unconfigured(&catalog, &dir, name).unwrap_or_default() =>
-                {
-                    "추가 서버만 실행".into()
-                }
                 Err(_) => format!("설정 필요 · dev config {name:?}"),
             };
             format!("{phase}   TCP {ports}   {settings}")

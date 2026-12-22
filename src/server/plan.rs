@@ -45,12 +45,6 @@ pub(super) struct Plan {
     pub compose: Option<String>,
 }
 
-fn has_dev_script(manifest: &serde_json::Value) -> bool {
-    manifest["scripts"]["dev"]
-        .as_str()
-        .is_some_and(|s| !s.trim().is_empty())
-}
-
 fn inferred(dir: &Path) -> Result<Entry> {
     let hint = |reason: &str| {
         Error::config(format!(
@@ -62,7 +56,10 @@ fn inferred(dir: &Path) -> Result<Entry> {
             .map_err(|_| hint("package.json을 읽을 수 없습니다."))?,
     )
     .map_err(|_| hint("package.json의 JSON 형식을 확인하세요."))?;
-    if !has_dev_script(&manifest) {
+    if manifest["scripts"]["dev"]
+        .as_str()
+        .is_none_or(|s| s.trim().is_empty())
+    {
         return Err(hint("package.json에 실행할 scripts.dev가 없습니다."));
     }
     let mut managers = Vec::new();
@@ -190,27 +187,14 @@ pub(super) fn project_servers(catalog: &Catalog, dir: &Path, project: &str) -> R
     Ok(names)
 }
 
-pub(super) fn has_entry(dir: &Path, name: &str) -> Result<bool> {
-    Ok(parse(storage::device_text(dir, FILE)?.as_deref())?.contains_key(name))
-}
-
-/// Whether a project has neither a servers.toml entry nor a dev script to run.
-/// Broken settings count as configured, so their errors still reach the user.
-pub(super) fn unconfigured(catalog: &Catalog, dir: &Path, project: &str) -> Result<bool> {
+/// Whether a project has no servers.toml entry of its own. With named servers, such a project
+/// runs only those: a detected dev script usually starts the same apps again.
+pub(super) fn implicit(catalog: &Catalog, dir: &Path, project: &str) -> Result<bool> {
     let text = storage::device_text(dir, FILE)?;
-    if !matches!(configured(catalog, project, text.as_deref()), Ok((_, None))) {
-        return Ok(false);
-    }
-    let path = catalog.path(project);
-    let kind = catalog.projects[project].kind;
-    if kind.check(path).is_err() {
-        return Ok(false);
-    }
-    Ok(kind == Kind::Workspace
-        || match fs::read(path.join("package.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).is_ok_and(|m| !has_dev_script(&m)),
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        })
+    Ok(matches!(
+        configured(catalog, project, text.as_deref()),
+        Ok((_, None))
+    ))
 }
 
 /// Names of servers configured as docker compose services.

@@ -941,16 +941,10 @@ fn compose_services_follow_their_project() {
         "{down}"
     );
 
-    // Without a configured or detectable own server, the project starts its other servers.
+    // Without a configured own server, the project starts its other servers.
     docker.run(&f, &["config", "ta", "unset"], true);
     let up = docker.run(&f, &["up", "ta"], true);
     assert!(up.contains("test-db: up") && !up.contains("건너뜀"), "{up}");
-    // Settings that cannot be used are still reported.
-    let manifest = f.project.join("package.json");
-    fs::write(&manifest, "{").unwrap();
-    let up = docker.run(&f, &["up", "ta"], true);
-    assert!(up.contains("test-app: 건너뜀"), "{up}");
-    fs::remove_file(manifest).unwrap();
     docker.run(&f, &["down", "ta"], true);
 }
 
@@ -1011,24 +1005,32 @@ fn project_without_own_server_summarizes_its_servers() {
     running(&[]);
     shows("stopped");
 
-    // A detected dev script is the project's own server.
+    // A detected dev script would start the same apps again, so it does not run either.
     running(&["db", "redis"]);
     fs::write(
         f.project.join("package.json"),
         r#"{"scripts":{"dev":"node server.js"}}"#,
     )
     .unwrap();
-    shows("stopped");
-    // A root package.json without one is not.
-    fs::write(f.project.join("package.json"), "{}").unwrap();
-    shows("running");
-    let up = docker.run(&f, &["up", "ta", "--dry-run"], true);
-    assert!(!up.contains("건너뜀"), "{up}");
-
-    // Without additional servers the guidance stays.
-    for server in ["test-db", "test-redis"] {
-        docker.run(&f, &["config", server, "unset"], true);
+    let dashboard = shows("running");
+    assert!(dashboard.contains("추가 서버만 실행"), "{dashboard}");
+    for action in ["up", "restart"] {
+        let output = docker.run(&f, &[action, "ta", "--dry-run"], true);
+        assert!(
+            output.contains("test-db: ") && !output.contains("test-app"),
+            "{output}"
+        );
     }
+
+    // With one additional server left, the project name still starts only that server.
+    docker.run(&f, &["config", "test-redis", "unset"], true);
+    let up = docker.run(&f, &["up", "ta", "--dry-run"], true);
+    assert!(up.contains("test-db: ") && !up.contains("test-app"), "{up}");
+
+    // Without additional servers, detection and its guidance stay.
+    docker.run(&f, &["config", "test-db", "unset"], true);
+    shows("stopped");
+    fs::write(f.project.join("package.json"), "{}").unwrap();
     let up = docker.run(&f, &["up", "ta"], false);
     assert!(up.contains("scripts.dev가 없습니다"), "{up}");
     fs::remove_file(f.project.join("package.json")).unwrap();

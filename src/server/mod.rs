@@ -248,6 +248,8 @@ pub fn action(args: ServerTarget, action: Action) -> Result<()> {
     }
     if action == Action::Down {
         servers.reverse();
+    } else if plan::implicit(&catalog, &config, &name)? {
+        servers.retain(|server| *server != name);
     }
     let failures: Vec<_> = servers
         .iter()
@@ -264,8 +266,7 @@ pub fn action(args: ServerTarget, action: Action) -> Result<()> {
     }
 }
 
-// In a project batch, a running server is kept and a project whose own server cannot be
-// detected is skipped, silently if it has none.
+// In a project batch, a running server is kept.
 fn one(
     catalog: &Catalog,
     config: &Path,
@@ -279,20 +280,7 @@ fn one(
     let plan = if action == Action::Down && !compose {
         None
     } else {
-        match plan::resolve(catalog, name, config) {
-            Ok(plan) => Some(plan),
-            Err(e)
-                if batch
-                    && catalog.owner(name) == Some(name)
-                    && !plan::has_entry(config, name)? =>
-            {
-                if !plan::unconfigured(catalog, config, name)? {
-                    println!("{name}: 건너뜀 ({})", e.message);
-                }
-                return Ok(());
-            }
-            Err(e) => return Err(e),
-        }
+        Some(plan::resolve(catalog, name, config)?)
     };
     if let Some(plan) = plan.as_ref().filter(|p| p.compose.is_some()) {
         let env = environment::variables(config, name)?;
@@ -806,7 +794,7 @@ fn overview(catalog: &Catalog, ports: bool) -> Result<BTreeMap<String, ServerRow
     Ok(overview)
 }
 
-/// A project without its own server shows the combined phase of its named servers.
+/// A project without its own servers.toml entry shows the combined phase of its named servers.
 fn summarize(
     catalog: &Catalog,
     config: &Path,
@@ -818,12 +806,13 @@ fn summarize(
         projects.entry(project).or_default().push(phase);
     }
     for (project, phases) in projects {
-        // A server started before its settings were removed keeps its own row.
+        // An own server that is still up, such as one started before its settings were
+        // removed, keeps its own row.
         if rows
             .get(&project)
             .is_some_and(|row| !matches!(row.phase, "stopped" | "failed"))
             || !catalog.projects.contains_key(&project)
-            || !plan::unconfigured(catalog, config, &project)?
+            || !plan::implicit(catalog, config, &project)?
         {
             continue;
         }
