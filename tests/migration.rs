@@ -331,6 +331,106 @@ fn registered_origins_restore_on_another_computer() {
 }
 
 #[test]
+fn https_clone_uses_only_the_credential_settings_of_the_user() {
+    let (_tmp, base) = temp();
+    let pc = Pc::new(&base, "auth");
+    pc.init();
+    let source = base.join("source");
+    fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-q"]);
+    fs::write(source.join("data"), "private").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-qm", "seed"]);
+    let bin = base.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let name = format!("git{}", std::env::consts::EXE_SUFFIX);
+    assert!(
+        Command::new("rustc")
+            .args(["--edition", "2024", "tests/fixtures/git_clone.rs", "-o"])
+            .arg(bin.join(&name))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|p| p.join(&name))
+        .find(|p| p.is_file())
+        .unwrap();
+    fs::write(bin.join("real"), s(&real)).unwrap();
+    let global = base.join("gitconfig");
+    fs::write(
+        &global,
+        r#"[credential "https://github.com"]
+    helper = "!f() { test \"$1\" = get && echo username=tester && echo password=secret-sentinel; }; f"
+[credential "https://host.example"]
+    username = someone
+[url "https://rewritten.example/"]
+    insteadOf = https://github.com/
+[init]
+    templateDir = template-sentinel
+[core]
+    hooksPath = hooks-sentinel
+[http]
+    followRedirects = true
+    extraHeader = header-sentinel
+"#,
+    )
+    .unwrap();
+    pc.set(&format!(
+        "version=1\n[projects.widget]\nkind='repo'\npath='widget'\nremote='{URL}'\n"
+    ));
+    let run = |args: &[&str], code| {
+        let paths = std::iter::once(bin.clone()).chain(std::env::split_paths(&path));
+        checked(
+            pc.cmd(args)
+                .env("PATH", std::env::join_paths(paths).unwrap())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", &global)
+                .output()
+                .unwrap(),
+            code,
+        )
+    };
+    run(&["clone", "widget"], 0);
+    assert!(
+        !bin.join("filled").exists(),
+        "preview must not authenticate"
+    );
+
+    let failed = run(&["clone", "widget", "--apply"], 1);
+    assert!(
+        failed.contains("github.com 인증") && failed.contains(&format!("git ls-remote {URL}")),
+        "{failed}"
+    );
+    assert!(!failed.contains("secret-sentinel"), "{failed}");
+    assert!(!pc.root.join("widget").exists());
+    let filled = read(&bin.join("filled"));
+    assert!(
+        filled.contains("username=tester") && filled.contains("password=secret-sentinel"),
+        "{filled}"
+    );
+    let config = read(&bin.join("config"));
+    assert!(config.contains("credential.https://host.example.username=someone"));
+    assert!(config.contains("http.followredirects=false"), "{config}");
+    for blocked in [
+        "insteadof",
+        "template-sentinel",
+        "hooks-sentinel",
+        "header-sentinel",
+        "http.followredirects=true",
+    ] {
+        assert!(!config.contains(blocked), "{config}");
+    }
+
+    fs::write(bin.join("source"), s(&source)).unwrap();
+    run(&["clone", "widget", "--apply"], 0);
+    let clone = pc.root.join("widget");
+    assert_eq!(read(&clone.join("data")), "private");
+    assert!(!read(&clone.join(".git/config")).contains("secret-sentinel"));
+}
+
+#[test]
 fn conflict_rejection_and_incremental_bootstrap_merge() {
     let (_tmp, base) = temp();
     let pc = Pc::new(&base, "home");
