@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-const FILE: &str = "env.toml";
+pub const FILE: &str = "env.toml";
 pub type Variables = BTreeMap<String, String>;
 type Projects = BTreeMap<String, Variables>;
 
@@ -38,6 +38,31 @@ pub fn variables(dir: &Path, name: &str) -> Result<Variables> {
     Ok(read(dir)?.remove(name).unwrap_or_default())
 }
 
+/// env.toml without the tables of these servers: removed names with their keys, and the text
+/// before and after.
+pub fn without(dir: &Path, names: &[String]) -> Result<Option<(Vec<String>, String, String)>> {
+    let Some(original) = storage::device_text(dir, FILE)? else {
+        return Ok(None);
+    };
+    let mut removed = Vec::new();
+    let mut projects = read(dir)?;
+    projects.retain(|name, vars| {
+        let keep = !names
+            .iter()
+            .any(|n| n.to_lowercase() == name.to_lowercase());
+        if !keep {
+            let keys: Vec<_> = vars.keys().map(String::as_str).collect();
+            removed.push(format!("{name} ({})", keys.join(", ")));
+        }
+        keep
+    });
+    if removed.is_empty() {
+        return Ok(None);
+    }
+    let text = toml::to_string(&projects).map_err(|_| Error::run("환경 변수 저장 형식 오류"))?;
+    Ok(Some((removed, original, text)))
+}
+
 fn input(pipe: bool) -> Result<String> {
     let value = if io::stdin().is_terminal() {
         if pipe {
@@ -57,7 +82,8 @@ fn input(pipe: bool) -> Result<String> {
                 value.pop();
             }
         }
-        value
+        // Windows PowerShell can put byte order marks before the piped text.
+        value.trim_start_matches('\u{feff}').to_owned()
     };
     if value.contains('\0') {
         return Err(Error::config("환경 변수 값에는 NUL을 사용할 수 없습니다."));

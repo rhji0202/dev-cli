@@ -12,7 +12,7 @@ use std::{
 };
 
 const STARTUP: u64 = 20;
-const FILE: &str = "servers.toml";
+pub(super) const FILE: &str = "servers.toml";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -217,6 +217,54 @@ pub fn server_project(dir: &Path, name: &str) -> Result<Option<String>> {
         .into_iter()
         .find(|(key, _)| key.to_lowercase() == name.to_lowercase())
         .and_then(|(_, entry)| entry.project))
+}
+
+pub(super) struct WithoutProject {
+    /// Removed servers.toml entries.
+    pub keys: Vec<String>,
+    /// Names whose variables and records belong to the project, including its own name.
+    pub names: Vec<String>,
+    /// servers.toml before and after, if it changes.
+    pub text: Option<(String, String)>,
+}
+
+/// Plans servers.toml without the project's own and additional servers.
+pub(super) fn without_project(
+    catalog: &Catalog,
+    dir: &Path,
+    project: &str,
+) -> Result<WithoutProject> {
+    let original = storage::device_text(dir, FILE)?;
+    let entries = parse(original.as_deref())?;
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let keys: Vec<String> = entries
+        .iter()
+        .filter(|(key, entry)| same(entry.project.as_deref().unwrap_or(key), project))
+        .map(|(key, _)| key.clone())
+        .collect();
+    // Earlier versions could register a project with the name of another project's server.
+    // Variables and records under such a name are left alone.
+    let mut names: Vec<_> = keys
+        .iter()
+        .filter(|key| catalog.owner(key).is_none_or(|owner| owner == project))
+        .cloned()
+        .collect();
+    if !entries.keys().any(|key| same(key, project)) {
+        names.push(project.to_owned());
+    }
+    let text = match original {
+        Some(original) if !keys.is_empty() => {
+            let mut doc = crate::edit::parse(&original)?;
+            let servers = crate::edit::table(&mut doc, "servers")?;
+            for key in &keys {
+                servers.remove(key);
+            }
+            let rendered = crate::edit::render(&doc, &original);
+            Some((original, rendered))
+        }
+        _ => None,
+    };
+    Ok(WithoutProject { keys, names, text })
 }
 
 /// Whether a project has no servers.toml entry of its own. With named servers, such a project

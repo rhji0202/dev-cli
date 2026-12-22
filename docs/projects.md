@@ -10,7 +10,7 @@ dev list
 dev open dm --dry-run
 ```
 
-`dev open dm`은 위에서 확인한 경로를 편집기로 엽니다. 폴더는 설정한 편집기로, `.code-workspace`는 VS Code 또는 Insiders로 엽니다. `dev remove demo`는 목록에서 등록을 해제하고 프로젝트 파일은 보존합니다.
+`dev open dm`은 위에서 확인한 경로를 편집기로 엽니다. 폴더는 설정한 편집기로, `.code-workspace`는 VS Code 또는 Insiders로 엽니다. `dev remove demo`는 목록에서 등록을 해제하고 프로젝트 파일은 보존합니다. 이 장치에 저장한 그 프로젝트와 추가 서버의 실행 설정, 환경 변수, 실행 기록과 로그는 함께 삭제하므로 먼저 `--dry-run`으로 삭제할 항목의 이름을 확인하세요. 서버가 실행 중이면 해제하지 않고 서버 이름을 알려 줍니다.
 
 공통 목록은 `~/.config/dev/projects.toml`, 이 장치의 개발 루트·편집기·경로 재정의는 같은 폴더의 `local.toml`에 저장합니다. `DEV_CONFIG_DIR`로 설정 폴더를 바꿀 수 있습니다. [공통 목록 예시](../examples/projects.toml) · [Windows 장치 설정](../examples/local.windows.toml) · [macOS 장치 설정](../examples/local.macos.toml)
 

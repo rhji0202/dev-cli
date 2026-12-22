@@ -534,6 +534,149 @@ fn add_rejects_names_of_additional_servers() {
 }
 
 #[test]
+fn multiline_and_marked_variables_stay_out_of_logs() {
+    let f = Fixture::new();
+    let set = |input: &[u8]| {
+        let mut process = f
+            .cmd()
+            .args(["env", "set", "ta", "API_TOKEN", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        process.stdin.take().unwrap().write_all(input).unwrap();
+        checked(process.wait_with_output().unwrap(), true);
+        let text = fs::read_to_string(f.config.join("env.toml")).unwrap();
+        toml::from_str::<toml::Table>(&text).unwrap()["test-app"]["API_TOKEN"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // Windows PowerShell 5.1 can put one or two byte order marks before piped text.
+    assert_eq!(
+        set("\u{feff}\u{feff}토큰\u{feff}값\r\n".as_bytes()),
+        "토큰\u{feff}값"
+    );
+
+    let lines = [
+        "-----BEGIN FIXTURE-----",
+        "fixture-key-line-1",
+        "fixture-key-line-2",
+    ];
+    for newline in ["\n", "\r\n"] {
+        let secret = set(lines.join(newline).as_bytes());
+        assert_eq!(secret, lines.join(newline));
+        checked(
+            f.cmd()
+                .args(["up", "ta"])
+                .env("DEV_CLI_FIXTURE_EXPECT_SECRET", &secret)
+                .output()
+                .unwrap(),
+            true,
+        );
+        f.run(&["down", "ta"], true);
+        let logs = f.run(&["logs", "ta"], true);
+        assert!(
+            logs.contains("fixture stdout") && lines.iter().all(|line| !logs.contains(line)),
+            "{logs}"
+        );
+    }
+}
+
+#[test]
+fn remove_deletes_secrets_and_server_settings() {
+    let f = Fixture::new();
+    let docker = FakeDocker::new(&f);
+    let api = f.project.parent().unwrap().join("api.code-workspace");
+    fs::write(&api, "{}").unwrap();
+    f.run(&["add", api.to_str().unwrap()], true);
+    let own = fs::read_to_string(f.config.join("servers.toml")).unwrap();
+    let named = own.replace(
+        "[servers.test-app]",
+        "[servers.web-api]\nproject='test-app'",
+    );
+    fs::write(
+        f.config.join("servers.toml"),
+        format!(
+            "{named}[servers.web-db]\nproject='test-app'\ncompose='db'\n# 보존할 주석\n[servers.api]\nprogram='git'\ncwd='.'\n"
+        ),
+    )
+    .unwrap();
+    for name in ["ta", "web-api", "api"] {
+        set_variable(&f, name, "API_TOKEN", &format!("{name}-secret-value"));
+    }
+    let files = ["projects.toml", "local.toml", "servers.toml", "env.toml"];
+    let read = || files.map(|p| fs::read_to_string(f.config.join(p)).unwrap());
+    let before = read();
+
+    docker.run(&f, &["up", "ta"], true);
+    fs::write(&docker.ps, r#"{"Service":"db","State":"running"}"#).unwrap();
+    for args in [&["remove", "ta", "--dry-run"][..], &["remove", "ta"]] {
+        let refused = docker.run(&f, args, false);
+        assert!(
+            refused.contains("web-api, web-db") && refused.contains("dev down test-app"),
+            "{refused}"
+        );
+    }
+    assert!(probe(f.port).is_some());
+    // A running compose service alone also blocks the removal.
+    docker.run(&f, &["down", "web-api"], true);
+    assert!(docker.run(&f, &["remove", "ta"], false).contains("web-db"));
+    fs::write(&docker.ps, "").unwrap();
+    assert_eq!(read(), before);
+
+    let plan = docker.run(&f, &["remove", "ta", "--dry-run"], true);
+    assert_eq!(read(), before);
+    let done = docker.run(&f, &["remove", "ta"], true);
+    for output in [&plan, &done] {
+        assert!(
+            output.contains("서버 설정: web-api, web-db")
+                && output.contains("환경 변수: test-app (API_TOKEN), web-api (API_TOKEN)")
+                && output.contains("실행 기록과 로그: web-api")
+                && !output.contains("secret-value"),
+            "{output}"
+        );
+    }
+    let [projects, _, servers, env] = read();
+    assert!(!projects.contains("test-app") && projects.contains("api"));
+    assert!(
+        servers.contains("# 보존할 주석")
+            && servers.contains("[servers.api]")
+            && !servers.contains("web-"),
+        "{servers}"
+    );
+    assert!(
+        env.contains("api-secret-value") && !env.contains("ta-secret-value"),
+        "{env}"
+    );
+    assert!(!env.contains("web-api"), "{env}");
+    assert!(!docker.run(&f, &["ps"], true).contains("web-api"));
+
+    // Registering the same name again starts clean.
+    fs::write(f.config.join("projects.toml"), &before[0]).unwrap();
+    assert!(f.run(&["env", "list", "ta"], true).contains("0개"));
+}
+
+// A failed catalog write must not lose the settings that were deleted before it.
+#[test]
+fn failed_remove_restores_settings() {
+    let f = Fixture::new();
+    set_variable(&f, "ta", "API_TOKEN", "fixture-secret-value");
+    let files = ["projects.toml", "local.toml", "servers.toml", "env.toml"];
+    let before = files.map(|p| fs::read(f.config.join(p)).unwrap());
+    let catalog = f.config.join("projects.toml");
+    let permissions = fs::metadata(&catalog).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&catalog, readonly).unwrap();
+    f.run(&["remove", "ta"], false);
+    fs::set_permissions(&catalog, permissions).unwrap();
+    assert_eq!(files.map(|p| fs::read(f.config.join(p)).unwrap()), before);
+    f.run(&["remove", "ta"], true);
+}
+
+#[test]
 fn completions_cover_the_command_tree() {
     let f = Fixture::new();
     for shell in ["powershell", "zsh"] {

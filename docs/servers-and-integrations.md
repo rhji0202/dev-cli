@@ -48,7 +48,7 @@ dev up demo-db
 
 `dev up`은 `docker compose up -d --wait <서비스>`, `dev down`은 `docker compose stop <서비스>`, `dev logs`는 `docker compose logs`를 실행하고, `dev ps`는 `docker compose ps`로 상태와 공개 포트를 표시합니다. 컨테이너는 Docker가 관리하므로 `--port`는 표시용이며 포트 소유 확인은 하지 않습니다. compose 서비스는 `dev workspace` 그룹에 직접 넣을 수 없고, 소속 프로젝트를 넣으면 함께 시작됩니다.
 
-환경 변수가 필요하면 터미널에서 `dev env set demo API_TOKEN`을 실행하고 숨김 입력란에 값을 입력하세요. 값은 사용자 설정 폴더의 **평문 `env.toml`**에 저장되므로 사용자만 접근할 수 있는 폴더를 쓰세요. `dev env list demo`로 등록한 키를 확인한 뒤 `dev restart demo`로 서버에 적용합니다. 환경 변수가 있는 서버의 출력도 로그에 저장되며, 8바이트 이상인 값은 줄 단위로 `********`로 가려집니다. 더 짧은 값은 가려지지 않습니다.
+환경 변수가 필요하면 터미널에서 `dev env set demo API_TOKEN`을 실행하고 숨김 입력란에 값을 입력하세요. 값은 사용자 설정 폴더의 **평문 `env.toml`**에 저장되므로 사용자만 접근할 수 있는 폴더를 쓰세요. `dev env list demo`로 등록한 키를 확인한 뒤 `dev restart demo`로 서버에 적용합니다. 환경 변수가 있는 서버의 출력도 로그에 저장되며, 8바이트 이상인 값은 줄 단위로 `********`로 가려집니다. 여러 줄 값은 줄마다 따로 가립니다. 8바이트보다 짧은 값이나 줄은 가려지지 않습니다.
 
 프로젝트에 설정한 환경 변수는 그 프로젝트의 추가 서버와 compose 명령에도 전달됩니다. 같은 이름을 `dev env set demo-api API_TOKEN`처럼 서버에 직접 설정하면 그 값을 씁니다. `dev env list demo-api`는 프로젝트에서 받는 키를 `(프로젝트 demo)`로 표시합니다.
 

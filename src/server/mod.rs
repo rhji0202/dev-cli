@@ -2,9 +2,11 @@ mod compose;
 pub mod dashboard;
 mod listeners;
 mod plan;
+mod removal;
 mod tree;
 pub mod workspace;
 pub use plan::{config, find, inherited, server_project};
+pub use removal::{Removal, removal};
 
 use crate::{
     Error, Result,
@@ -598,12 +600,14 @@ fn run_child(target: &Target, state: &mut State, plan: Plan, env: Variables) -> 
 }
 
 // Device environment values can be secrets. Values of 8 bytes or more are
-// replaced line by line before the output reaches server.log.
+// replaced line by line before the output reaches server.log. The output is
+// masked one line at a time, so each line of a multi-line value counts by itself.
 fn redact(child: &mut Child, log: File, env: &Variables) -> Vec<JoinHandle<()>> {
     let mut secrets: Vec<Vec<u8>> = env
         .values()
+        .flat_map(|v| v.split(['\r', '\n']))
         .filter(|v| v.len() >= 8)
-        .map(|v| v.clone().into_bytes())
+        .map(|v| v.as_bytes().to_vec())
         .collect();
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let secrets = Arc::new(secrets);
