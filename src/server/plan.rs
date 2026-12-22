@@ -187,8 +187,14 @@ pub(super) fn project_servers(catalog: &Catalog, dir: &Path, project: &str) -> R
     Ok(names)
 }
 
-pub(super) fn has_entry(dir: &Path, name: &str) -> Result<bool> {
-    Ok(parse(storage::device_text(dir, FILE)?.as_deref())?.contains_key(name))
+/// Whether a project has no servers.toml entry of its own. With named servers, such a project
+/// runs only those: a detected dev script usually starts the same apps again.
+pub(super) fn implicit(catalog: &Catalog, dir: &Path, project: &str) -> Result<bool> {
+    let text = storage::device_text(dir, FILE)?;
+    Ok(matches!(
+        configured(catalog, project, text.as_deref()),
+        Ok((_, None))
+    ))
 }
 
 /// Names of servers configured as docker compose services.

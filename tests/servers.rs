@@ -941,12 +941,100 @@ fn compose_services_follow_their_project() {
         "{down}"
     );
 
-    // Without a configured or detectable own server, the project starts its other servers.
+    // Without a configured own server, the project starts its other servers.
     docker.run(&f, &["config", "ta", "unset"], true);
+    let up = docker.run(&f, &["up", "ta"], true);
+    assert!(up.contains("test-db: up") && !up.contains("건너뜀"), "{up}");
+    docker.run(&f, &["down", "ta"], true);
+}
+
+#[test]
+fn project_without_own_server_summarizes_its_servers() {
+    let f = Fixture::new();
+    let docker = FakeDocker::new(&f);
+    // The own server leaves a stopped record behind, which must not hide the summary.
+    docker.run(&f, &["up", "ta"], true);
+    docker.run(&f, &["down", "ta"], true);
+    for service in ["db", "redis"] {
+        docker.run(
+            &f,
+            &[
+                "config",
+                &format!("test-{service}"),
+                "set",
+                "--project",
+                "ta",
+                "--compose",
+                service,
+            ],
+            true,
+        );
+    }
+    let running = |services: &[&str]| {
+        let rows: Vec<_> = services
+            .iter()
+            .map(|s| format!(r#"{{"Service":"{s}","State":"running"}}"#))
+            .collect();
+        fs::write(&docker.ps, rows.join("\n")).unwrap();
+    };
+    let shows = |phase: &str| {
+        let ps = docker.run(&f, &["ps"], true);
+        assert!(ps.contains(&format!("\ntest-app\t{phase}\t-\t-\t")), "{ps}");
+        let dashboard = docker.run(&f, &["dashboard", "--once"], true);
+        assert!(
+            dashboard.contains(&format!("\ntest-app   {phase}   ")),
+            "{dashboard}"
+        );
+        dashboard
+    };
+    // A project with its own server keeps reporting that server.
+    running(&["db", "redis"]);
+    shows("stopped");
+
+    docker.run(&f, &["config", "ta", "unset"], true);
+    let dashboard = shows("running");
+    assert!(!dashboard.contains("설정 필요"), "{dashboard}");
+    docker.run(&f, &["workspace", "create", "grp", "ta"], true);
     assert!(
         docker
-            .run(&f, &["up", "ta"], true)
-            .contains("test-app: 건너뜀")
+            .run(&f, &["workspace", "status", "grp"], true)
+            .contains("test-app\trunning\t")
     );
-    docker.run(&f, &["down", "ta"], true);
+    running(&["db"]);
+    shows("partial");
+    running(&[]);
+    shows("stopped");
+
+    // A detected dev script would start the same apps again, so it does not run either.
+    running(&["db", "redis"]);
+    fs::write(
+        f.project.join("package.json"),
+        r#"{"scripts":{"dev":"node server.js"}}"#,
+    )
+    .unwrap();
+    let dashboard = shows("running");
+    assert!(dashboard.contains("추가 서버만 실행"), "{dashboard}");
+    for action in ["up", "restart"] {
+        let output = docker.run(&f, &[action, "ta", "--dry-run"], true);
+        assert!(
+            output.contains("test-db: ") && !output.contains("test-app"),
+            "{output}"
+        );
+    }
+
+    // With one additional server left, the project name still starts only that server.
+    docker.run(&f, &["config", "test-redis", "unset"], true);
+    let up = docker.run(&f, &["up", "ta", "--dry-run"], true);
+    assert!(up.contains("test-db: ") && !up.contains("test-app"), "{up}");
+
+    // Without additional servers, detection and its guidance stay.
+    docker.run(&f, &["config", "test-db", "unset"], true);
+    shows("stopped");
+    fs::write(f.project.join("package.json"), "{}").unwrap();
+    let up = docker.run(&f, &["up", "ta"], false);
+    assert!(up.contains("scripts.dev가 없습니다"), "{up}");
+    fs::remove_file(f.project.join("package.json")).unwrap();
+    let up = docker.run(&f, &["up", "ta"], false);
+    assert!(up.contains("package.json을 읽을 수 없습니다"), "{up}");
+    shows("stopped");
 }
