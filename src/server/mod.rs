@@ -2,15 +2,17 @@ mod compose;
 pub mod dashboard;
 mod listeners;
 mod plan;
+mod removal;
 mod tree;
 pub mod workspace;
-pub use plan::{config, find};
+pub use plan::{config, find, inherited, server_project};
+pub use removal::{Removal, removal};
 
 use crate::{
     Error, Result,
     catalog::{Catalog, config_dir, valid_name},
     cli::ServerTarget,
-    environment::{self, Variables},
+    environment::Variables,
     safe_fs::error,
 };
 use plan::Plan;
@@ -238,18 +240,12 @@ pub fn action(args: ServerTarget, action: Action) -> Result<()> {
         &args.name,
         matches!(action, Action::Down),
     )?;
-    let mut servers = if catalog.owner(&name) == Some(name.as_str()) {
-        plan::project_servers(&catalog, &config, &name)?
-    } else {
-        vec![name.clone()]
-    };
-    if servers.len() == 1 {
+    let mut servers = selected(&catalog, &config, &name, action)?;
+    if servers == [name.as_str()] {
         return one(&catalog, &config, &name, action, args.dry_run, false);
     }
     if action == Action::Down {
         servers.reverse();
-    } else if plan::implicit(&catalog, &config, &name)? {
-        servers.retain(|server| *server != name);
     }
     let failures: Vec<_> = servers
         .iter()
@@ -264,6 +260,19 @@ pub fn action(args: ServerTarget, action: Action) -> Result<()> {
     } else {
         Err(Error::run(failures.join("\n")))
     }
+}
+
+/// The servers a name stands for, in start order. A project stands for all of its servers, but
+/// one with additional servers starts its own server only if servers.toml configures it.
+fn selected(catalog: &Catalog, config: &Path, name: &str, action: Action) -> Result<Vec<String>> {
+    if catalog.owner(name) != Some(name) {
+        return Ok(vec![name.to_owned()]);
+    }
+    let mut servers = plan::project_servers(catalog, config, name)?;
+    if servers.len() > 1 && action != Action::Down && plan::implicit(catalog, config, name)? {
+        servers.retain(|server| server != name);
+    }
+    Ok(servers)
 }
 
 // In a project batch, a running server is kept.
@@ -283,7 +292,7 @@ fn one(
         Some(plan::resolve(catalog, name, config)?)
     };
     if let Some(plan) = plan.as_ref().filter(|p| p.compose.is_some()) {
-        let env = environment::variables(config, name)?;
+        let env = plan::variables(catalog, config, name)?;
         println!(
             "{name}: {} compose {} (cwd {}, 예상 TCP {})",
             match action {
@@ -346,7 +355,7 @@ fn one(
     }
     let env = plan
         .as_ref()
-        .map(|_| environment::variables(config, &name))
+        .map(|_| plan::variables(catalog, config, &name))
         .transpose()?
         .unwrap_or_default();
     if dry_run {
@@ -591,12 +600,14 @@ fn run_child(target: &Target, state: &mut State, plan: Plan, env: Variables) -> 
 }
 
 // Device environment values can be secrets. Values of 8 bytes or more are
-// replaced line by line before the output reaches server.log.
+// replaced line by line before the output reaches server.log. The output is
+// masked one line at a time, so each line of a multi-line value counts by itself.
 fn redact(child: &mut Child, log: File, env: &Variables) -> Vec<JoinHandle<()>> {
     let mut secrets: Vec<Vec<u8>> = env
         .values()
+        .flat_map(|v| v.split(['\r', '\n']))
         .filter(|v| v.len() >= 8)
-        .map(|v| v.clone().into_bytes())
+        .map(|v| v.as_bytes().to_vec())
         .collect();
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let secrets = Arc::new(secrets);
@@ -800,12 +811,14 @@ fn summarize(
     config: &Path,
     rows: &mut BTreeMap<String, ServerRow>,
 ) -> Result<()> {
-    let mut projects = BTreeMap::<String, Vec<&'static str>>::new();
+    let mut projects = BTreeMap::<String, (Vec<&'static str>, Vec<Option<String>>)>::new();
     for (server, project) in plan::named(catalog, config)? {
-        let phase = rows.get(&server).map_or("stopped", |row| row.phase);
-        projects.entry(project).or_default().push(phase);
+        let row = rows.get(&server).cloned().unwrap_or_default();
+        let (phases, groups) = projects.entry(project).or_default();
+        phases.push(row.phase);
+        groups.push(row.workspace);
     }
-    for (project, phases) in projects {
+    for (project, (phases, mut groups)) in projects {
         // An own server that is still up, such as one started before its settings were
         // removed, keeps its own row.
         if rows
@@ -823,10 +836,13 @@ fn summarize(
         } else {
             "stopped"
         };
+        groups.dedup();
         rows.insert(
             project,
             ServerRow {
                 phase,
+                // A group owns the project only when it owns every server.
+                workspace: groups.pop().flatten().filter(|_| groups.is_empty()),
                 ..ServerRow::default()
             },
         );
@@ -886,7 +902,7 @@ pub fn logs(name: &str, tail: usize, follow: bool) -> Result<()> {
     let name = canonical(&catalog, &dir, name, true)?;
     if plan::compose_servers(&dir)?.contains(&name) {
         let plan = plan::resolve(&catalog, &name, &dir)?;
-        let env = environment::variables(&dir, &name)?;
+        let env = plan::variables(&catalog, &dir, &name)?;
         return compose::logs(&name, &plan, &env, tail, follow);
     }
     let target = Target::new(&runtime, &name);

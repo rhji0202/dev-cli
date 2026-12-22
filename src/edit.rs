@@ -2,6 +2,7 @@ use crate::{
     Error, Result,
     catalog::{self, Catalog, Kind},
     scan,
+    server::{self, Removal},
     storage::{self, Snapshot},
 };
 use std::{
@@ -34,9 +35,15 @@ pub(crate) fn table<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut d
         .ok_or_else(|| Error::config(format!("설정 테이블이 필요합니다: {key}")))
 }
 
+struct Edit {
+    message: String,
+    local_changed: bool,
+    removal: Option<Removal>,
+}
+
 fn change(
     dry: bool,
-    edit: impl FnOnce(&Catalog, &mut DocumentMut, &mut DocumentMut) -> Result<(String, bool)>,
+    edit: impl FnOnce(&Catalog, &mut DocumentMut, &mut DocumentMut) -> Result<Edit>,
 ) -> Result<()> {
     let dir = catalog::config_dir()?;
     let _lock = (!dry).then(|| storage::writer(&dir)).transpose()?;
@@ -48,7 +55,11 @@ fn change(
     let catalog = Catalog::parse(&dir, &original)?;
     let mut shared = parse(&original.shared)?;
     let mut local = parse(&original.local)?;
-    let (message, local_changed) = edit(&catalog, &mut shared, &mut local)?;
+    let Edit {
+        message,
+        local_changed,
+        removal,
+    } = edit(&catalog, &mut shared, &mut local)?;
     let after = Snapshot {
         shared: render(&shared, &original.shared),
         local: if local_changed {
@@ -61,7 +72,11 @@ fn change(
     if dry {
         println!("[dry-run] {message}");
     } else {
-        storage::save(&dir, original, after)?;
+        let save = || storage::save(&dir, original, after);
+        match removal {
+            Some(removal) => removal.apply(&dir, save)?,
+            None => save()?,
+        }
         println!("{message}");
     }
     Ok(())
@@ -89,6 +104,7 @@ pub fn add(path: &Path, name: Option<String>, aliases: Vec<String>, dry: bool) -
     } else {
         std::path::absolute(path).map_err(|e| Error::run(e.to_string()))?
     };
+    let dir = catalog::config_dir()?;
     change(dry, |catalog, shared, local| {
         let (actual, kind) = scan::validate(&input, &mut None)?;
         if let Some(owner) = scan::Registered::new(catalog)?.owner(&input, &actual) {
@@ -110,6 +126,11 @@ pub fn add(path: &Path, name: Option<String>, aliases: Vec<String>, dry: bool) -
             }
             if catalog.owner(id).is_some() || !names.insert(id.to_lowercase()) {
                 return Err(Error::config(format!("이름 또는 별칭 충돌: {id}")));
+            }
+            if let Some(project) = server::server_project(&dir, id)? {
+                return Err(Error::config(format!(
+                    "이름 또는 별칭이 {project}의 추가 서버와 겹칩니다: {id}. --name이나 --alias로 다른 이름을 지정하세요."
+                )));
             }
         }
         let relative = actual
@@ -148,16 +169,19 @@ pub fn add(path: &Path, name: Option<String>, aliases: Vec<String>, dry: bool) -
         } else {
             ""
         };
-        Ok((
-            format!("등록: {name}   {kind}   {}{location}", input.display()),
-            external,
-        ))
+        Ok(Edit {
+            message: format!("등록: {name}   {kind}   {}{location}", input.display()),
+            local_changed: external,
+            removal: None,
+        })
     })
 }
 
 pub fn remove(name: &str, dry: bool) -> Result<()> {
+    let dir = catalog::config_dir()?;
     change(dry, |catalog, shared, local| {
         let (name, _) = catalog.lookup(name)?;
+        let removal = server::removal(catalog, &dir, name, dry)?;
         table(shared, "projects")?.remove(name);
         let mut changed = false;
         for section in ["paths", "legacy_paths"] {
@@ -172,12 +196,17 @@ pub fn remove(name: &str, dry: bool) -> Result<()> {
                 }
             }
         }
-        Ok((
-            format!(
-                "등록 해제: {name}   {} (프로젝트 파일 보존)",
-                catalog.path(name).display()
-            ),
-            changed,
-        ))
+        let mut message = format!(
+            "등록 해제: {name}   {} (프로젝트 파일 보존)",
+            catalog.path(name).display()
+        );
+        for detail in removal.details() {
+            message += &format!("\n  {detail}");
+        }
+        Ok(Edit {
+            message,
+            local_changed: changed,
+            removal: Some(removal),
+        })
     })
 }

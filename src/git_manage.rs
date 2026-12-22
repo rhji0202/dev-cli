@@ -12,7 +12,7 @@ use crate::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 pub use branches::run as branch;
@@ -193,6 +193,21 @@ fn execute(cmd: &mut Command, label: &str) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+// Commands that change refs or files run without a time limit. Stopping Git during a
+// checkout leaves updated files, the old HEAD and index.lock behind.
+fn mutate(cmd: &mut Command, label: &str) -> Result<()> {
+    let status = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(safe_fs::error)?;
+    if !status.success() {
+        return Err(Error::run(format!("git {label} 실패 ({status})")));
+    }
+    Ok(())
+}
+
 fn predicate(cmd: &mut Command, label: &str) -> Result<bool> {
     let out = platform::capture_streams(cmd, std::time::Duration::from_secs(60), usize::MAX, 0)
         .map_err(Error::run)?;
@@ -205,7 +220,7 @@ fn predicate(cmd: &mut Command, label: &str) -> Result<bool> {
 
 fn change(cmd: &mut Command, label: &str, apply: bool) -> Result<()> {
     if apply {
-        execute(cmd, label)?;
+        mutate(cmd, label)?;
         println!("[완료] {label}");
     } else {
         println!("[미리보기] {label}");

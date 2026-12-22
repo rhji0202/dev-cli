@@ -1,9 +1,13 @@
-use super::{Action, Plan, Target, check_port, control, overview, plan, private_dir, start};
+use super::{
+    Action, Plan, Target, check_port, compose, control, overview, plan, private_dir, selected,
+    start,
+};
 use crate::{
     Error, Result,
     catalog::{self, Catalog},
     cli::{Members, Workspace},
-    environment, storage,
+    environment::Variables,
+    storage,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -106,11 +110,10 @@ pub fn run(command: Workspace) -> Result<()> {
                 members.push(key);
             }
             if let Some(previous) = groups.get(&name) {
-                allow_removal(
-                    &runtime,
-                    &name,
-                    previous.iter().filter(|m| !members.contains(m)),
-                )?;
+                let kept = servers(&catalog, &dir, &members, Action::Down)?;
+                let mut removed = servers(&catalog, &dir, previous, Action::Down)?;
+                removed.retain(|server| !kept.contains(server));
+                allow_removal(&runtime, &name, &removed)?;
             }
             println!(
                 "{}{name}: {}",
@@ -121,7 +124,8 @@ pub fn run(command: Workspace) -> Result<()> {
         }
         Workspace::Remove(t) => {
             let k = lookup(&groups, &t.name)?.to_owned();
-            allow_removal(&runtime, &k, groups[&k].iter())?;
+            let removed = servers(&catalog, &dir, &groups[&k], Action::Down)?;
+            allow_removal(&runtime, &k, &removed)?;
             groups.remove(&k);
             println!("{}{k}: 그룹 삭제", if write { "" } else { "[dry-run] " });
         }
@@ -150,7 +154,7 @@ pub fn run(command: Workspace) -> Result<()> {
 // Group ownership is recorded by supervisors, which compose services do not have.
 fn compose_member(name: &str) -> Error {
     Error::config(format!(
-        "{name}: compose 서비스는 그룹에 넣을 수 없습니다. dev up <프로젝트>로 함께 시작하세요."
+        "{name}: compose 서비스는 그룹에 직접 넣을 수 없습니다. 소속 프로젝트를 넣거나 dev up <프로젝트>로 시작하세요."
     ))
 }
 
@@ -160,11 +164,26 @@ fn owned(target: &Target, workspace: &str) -> Result<bool> {
         .is_some_and(|s| s.workspace.as_deref() == Some(workspace)))
 }
 
-fn allow_removal<'a>(
-    runtime: &Path,
-    group: &str,
-    removed: impl Iterator<Item = &'a String>,
-) -> Result<()> {
+/// The servers of a group in start order. A project member stands for the same servers as in
+/// `dev up`, and a server that is also listed by itself appears once.
+fn servers(
+    catalog: &Catalog,
+    dir: &Path,
+    members: &[String],
+    action: Action,
+) -> Result<Vec<String>> {
+    let mut servers = Vec::new();
+    for member in members {
+        for server in selected(catalog, dir, member, action)? {
+            if !servers.contains(&server) {
+                servers.push(server);
+            }
+        }
+    }
+    Ok(servers)
+}
+
+fn allow_removal(runtime: &Path, group: &str, removed: &[String]) -> Result<()> {
     for name in removed {
         let target = Target::new(runtime, name);
         if target.held()? && owned(&target, group)? {
@@ -181,7 +200,7 @@ struct Pending {
     target: Target,
     active: bool,
     plan: Plan,
-    env: environment::Variables,
+    env: Variables,
 }
 
 // Caller holds the global runtime lock from preflight through rollback.
@@ -197,9 +216,16 @@ fn manage(
     if dry {
         println!("[dry-run] {group}");
     }
+    let composed = plan::compose_servers(dir)?;
+    let servers = servers(catalog, dir, members, action)?;
     if action == Action::Down {
         let mut failures = Vec::new();
-        for name in members.iter().rev() {
+        for name in servers.iter().rev() {
+            // Nothing records who started a compose service, so a group never stops one.
+            if composed.contains(name) {
+                println!("{name}: compose 서비스 유지 (종료: dev down {name})");
+                continue;
+            }
             let target = Target::new(&runtime, name);
             let result = (|| {
                 if !target.held()? {
@@ -226,9 +252,12 @@ fn manage(
         };
     }
 
+    if let Some(name) = members.iter().find(|name| composed.contains(name)) {
+        return Err(compose_member(name));
+    }
     let mut pending = Vec::new();
     let mut ports = BTreeSet::new();
-    for name in members {
+    for name in &servers {
         let target = Target::new(&runtime, name);
         let active = target.held()?;
         if active && (action == Action::Up || !owned(&target, group)?) {
@@ -244,20 +273,23 @@ fn manage(
             )));
         }
         let plan = plan::resolve(catalog, name, dir)?;
-        if plan.compose.is_some() {
-            return Err(compose_member(name));
+        // Docker owns the ports of compose services.
+        if plan.compose.is_none() {
+            if let Some(port) = plan.port
+                && !ports.insert(port)
+            {
+                return Err(Error::config(format!("그룹 내 TCP 포트 중복: {port}")));
+            }
+            check_port(&plan, &target, active)?;
         }
-        if let Some(port) = plan.port
-            && !ports.insert(port)
-        {
-            return Err(Error::config(format!("그룹 내 TCP 포트 중복: {port}")));
-        }
-        check_port(&plan, &target, active)?;
-        let env = environment::variables(dir, name)?;
+        let env = plan::variables(catalog, dir, name)?;
         println!(
             "{name}: {} {} (예상 TCP {})",
             if active { "restart" } else { "up" },
-            plan.program.display(),
+            match &plan.compose {
+                Some(service) => format!("compose {service}"),
+                None => plan.program.display().to_string(),
+            },
             plan.port.map_or_else(|| "-".into(), |p| p.to_string())
         );
         pending.push(Pending {
@@ -280,7 +312,11 @@ fn manage(
         env,
     } in pending
     {
+        let composed = plan.compose.is_some();
         let result = (|| {
+            if composed {
+                return compose::up(&name, &plan, &env);
+            }
             // A listener outside dev may have appeared since the batch was planned.
             check_port(&plan, &target, active)?;
             private_dir(&target.dir)?;
@@ -298,7 +334,7 @@ fn manage(
             }
             return Err(Error::run(failures.join("\n")));
         }
-        if !active {
+        if !active && !composed {
             started.push(target);
         }
     }

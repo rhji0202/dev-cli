@@ -353,6 +353,7 @@ pub enum Action {
     Rollback,
     /// 명령 실행 시 하루 한 번 백그라운드 업데이트
     Auto {
+        /// 켜기(on) 또는 끄기(off)
         #[arg(value_enum)]
         mode: Switch,
     },

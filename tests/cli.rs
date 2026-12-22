@@ -745,3 +745,38 @@ fn sync_command_is_not_provided() {
         );
     }
 }
+
+// The installed launcher runs the program as app-<hash>, which users never type.
+#[test]
+fn usage_shows_the_command_name_instead_of_the_file_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let copy = |source: &str, name: &str| {
+        let path = temp
+            .path()
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(source, &path).unwrap();
+        path
+    };
+    let app = copy(BIN, "app-0123");
+    let launcher = copy(env!("CARGO_BIN_EXE_dev-install"), "launcher");
+    for (program, args, code, usage) in [
+        (&app, &["--help"][..], 0, "Usage: dev <COMMAND>"),
+        (
+            &app,
+            &["config", "x", "set", "--help"],
+            0,
+            "Usage: dev config <NAME> set ",
+        ),
+        (&app, &["up"], 2, "Usage: dev up <NAME>"),
+        (&launcher, &["update", "--help"], 0, "Usage: dev update "),
+    ] {
+        let output = Command::new(program).args(args).output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(code), "{text}");
+        assert!(text.contains(usage) && !text.contains("app-0123"), "{text}");
+    }
+}
