@@ -1,5 +1,11 @@
 # 변경 기록
 
+## 2.2.0
+
+- 추가 서버가 있는 프로젝트는 `servers.toml`에 자체 서버를 명시했을 때만 `dev up <프로젝트>`와 `dev restart <프로젝트>`가 그 서버를 함께 실행합니다. 이전에는 자동 감지한 루트 `scripts.dev`도 실행해 추가 서버와 포트가 겹칠 수 있었고, 자체 실행 설정이 없으면 `건너뜀` 메시지가 나왔습니다. 루트 `scripts.dev`도 함께 실행하려면 `dev config <프로젝트> set`으로 지정하세요.
+- 이런 프로젝트의 상태를 추가 서버를 종합해 표시합니다. 모두 실행 중이면 `running`, 일부만 실행 중이면 `partial`입니다. 이전에는 추가 서버가 모두 실행 중이어도 `stopped`였습니다. `dev ps`, 대시보드, `dev workspace status`에 적용됩니다.
+- `servers.toml`의 자체 서버 키가 프로젝트의 정식 이름과 대소문자만 다르면 `dev up <프로젝트>`가 건너뛰지 않고 오류로 알립니다.
+
 ## 2.1.0
 
 - docker compose 서비스를 서버로 등록합니다. `dev config <서버> set --project <프로젝트> --compose <서비스>`로 등록하면 `dev up`은 `docker compose up -d --wait`, `dev down`은 `docker compose stop`을 실행하고, `dev logs`와 `dev ps`도 `docker compose`로 로그와 상태를 보여 줍니다. compose 서비스는 `dev workspace` 그룹에 넣을 수 없습니다.
