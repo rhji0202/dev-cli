@@ -35,7 +35,7 @@ dev logs demo-web
 
 추가 서버는 `dev up`, `down`, `restart`, `logs`, `env`, `config`, `workspace`에서 프로젝트와 같은 방식으로 쓰며 `dev ps`에서는 프로젝트 아래에 들여 써서 표시됩니다. `dev config demo-api unset`은 추가 서버를 삭제합니다.
 
-추가 서버가 있는 프로젝트는 `dev up demo`로 그 프로젝트의 서버를 모두 시작합니다. compose 서비스, 프로젝트 자체 서버, 추가 서버 순서로 시작하고 `dev down demo`는 반대 순서로 종료합니다. 이미 실행 중인 서버는 그대로 두며, 자체 실행 설정이 없는 프로젝트는 건너뜁니다.
+추가 서버가 있는 프로젝트는 `dev up demo`로 그 프로젝트의 서버를 모두 시작합니다. compose 서비스, 프로젝트 자체 서버, 추가 서버 순서로 시작하고 `dev down demo`는 반대 순서로 종료합니다. 이미 실행 중인 서버는 그대로 둡니다. 자체 실행 설정이 없는 프로젝트는 추가 서버만 시작하며, `dev ps`의 프로젝트 줄에는 추가 서버를 종합한 상태가 표시됩니다. 모두 실행 중이면 `running`, 일부만 실행 중이면 `partial`입니다.
 
 ### docker compose 서비스
 

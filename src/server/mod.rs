@@ -264,7 +264,8 @@ pub fn action(args: ServerTarget, action: Action) -> Result<()> {
     }
 }
 
-// In a project batch, a running server is kept and a project without its own server is skipped.
+// In a project batch, a running server is kept and a project whose own server cannot be
+// detected is skipped, silently if it has none.
 fn one(
     catalog: &Catalog,
     config: &Path,
@@ -285,7 +286,9 @@ fn one(
                     && catalog.owner(name) == Some(name)
                     && !plan::has_entry(config, name)? =>
             {
-                println!("{name}: 건너뜀 ({})", e.message);
+                if !plan::unconfigured(catalog, config, name)? {
+                    println!("{name}: 건너뜀 ({})", e.message);
+                }
                 return Ok(());
             }
             Err(e) => return Err(e),
@@ -770,7 +773,7 @@ fn overview(catalog: &Catalog, ports: bool) -> Result<BTreeMap<String, ServerRow
                 .collect(),
         )
     };
-    Ok(states
+    let mut overview: BTreeMap<_, _> = states
         .into_iter()
         .map(|(key, (s, held))| {
             let phase = match (&s.phase, held) {
@@ -796,7 +799,50 @@ fn overview(catalog: &Catalog, ports: bool) -> Result<BTreeMap<String, ServerRow
             )
         })
         .chain(compose)
-        .collect())
+        .collect();
+    if !ports {
+        summarize(catalog, &config, &mut overview)?;
+    }
+    Ok(overview)
+}
+
+/// A project without its own server shows the combined phase of its named servers.
+fn summarize(
+    catalog: &Catalog,
+    config: &Path,
+    rows: &mut BTreeMap<String, ServerRow>,
+) -> Result<()> {
+    let mut projects = BTreeMap::<String, Vec<&'static str>>::new();
+    for (server, project) in plan::named(catalog, config)? {
+        let phase = rows.get(&server).map_or("stopped", |row| row.phase);
+        projects.entry(project).or_default().push(phase);
+    }
+    for (project, phases) in projects {
+        // A server started before its settings were removed keeps its own row.
+        if rows
+            .get(&project)
+            .is_some_and(|row| !matches!(row.phase, "stopped" | "failed"))
+            || !catalog.projects.contains_key(&project)
+            || !plan::unconfigured(catalog, config, &project)?
+        {
+            continue;
+        }
+        let phase = if phases.iter().all(|phase| *phase == phases[0]) {
+            phases[0]
+        } else if phases.iter().any(|p| matches!(*p, "running" | "starting")) {
+            "partial"
+        } else {
+            "stopped"
+        };
+        rows.insert(
+            project,
+            ServerRow {
+                phase,
+                ..ServerRow::default()
+            },
+        );
+    }
+    Ok(())
 }
 
 /// Lists projects with their named servers as an indented tree below each project.
