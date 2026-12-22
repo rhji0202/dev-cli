@@ -20,13 +20,14 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, IsTerminal, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+use unicode_width::UnicodeWidthStr;
 
 const POLL: Duration = Duration::from_millis(80);
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -865,28 +866,32 @@ fn summarize(
     Ok(())
 }
 
-/// Lists projects with their named servers as an indented tree below each project.
-pub fn list(ports: bool) -> Result<()> {
+pub fn ports() -> Result<()> {
+    overview(&Catalog::load()?, true).map(drop)
+}
+
+/// Lists projects with their named servers as an indented tree below each project. Projects
+/// whose servers are all stopped are only counted, unless `all` is set.
+pub fn list(all: bool) -> Result<()> {
     let catalog = Catalog::load()?;
-    let states = overview(&catalog, ports)?;
-    if ports {
-        return Ok(());
-    }
+    let states = overview(&catalog, false)?;
     let named: Vec<_> = plan::named(&catalog, &config_dir()?)?
         .into_iter()
         .filter(|(_, project)| catalog.projects.contains_key(project))
         .collect();
-    let print = |prefix: &str, key: &str| {
-        let row = states.get(key).cloned().unwrap_or_default();
-        println!(
-            "{prefix}{key}\t{}\t{}\t{}\t{}",
-            row.phase,
+    let row = |key: &str| states.get(key).cloned().unwrap_or_default();
+    let cells = |prefix: &str, key: &str| {
+        let row = row(key);
+        [
+            format!("{prefix}{key}"),
+            row.phase.into(),
             row.pid.map_or_else(|| "-".into(), |p| p.to_string()),
             row.ports,
-            row.detail
-        );
+            row.detail,
+        ]
     };
-    println!("프로젝트\t상태\tPID\tTCP\t진단");
+    let mut rows = vec![["프로젝트", "상태", "PID", "TCP", "진단"].map(str::to_owned)];
+    let mut hidden = 0;
     for key in catalog
         .projects
         .keys()
@@ -894,20 +899,67 @@ pub fn list(ports: bool) -> Result<()> {
         .filter(|key| !named.iter().any(|(server, _)| server == *key))
         .collect::<BTreeSet<_>>()
     {
-        print("", key);
         let servers: Vec<_> = named.iter().filter(|(_, p)| p == key).collect();
+        // A failed server can leave its project summarized as stopped, so look at every row.
+        if !all
+            && servers
+                .iter()
+                .map(|(server, _)| server)
+                .chain([key])
+                .all(|name| row(name).phase == "stopped")
+        {
+            hidden += 1;
+            continue;
+        }
+        rows.push(cells("", key));
         for (i, (server, _)) in servers.iter().enumerate() {
-            print(
-                if i + 1 == servers.len() {
-                    "  └ "
-                } else {
-                    "  ├ "
-                },
-                server,
-            );
+            let last = i + 1 == servers.len();
+            rows.push(cells(if last { "  └ " } else { "  ├ " }, server));
+        }
+    }
+    let notice = if hidden > 0 {
+        Some(format!(
+            "서버가 모두 멈춘 프로젝트 {hidden}개를 숨겼습니다. 전체 보기: dev ps --all"
+        ))
+    } else if rows.len() == 1 {
+        Some("등록된 프로젝트가 없습니다. dev add로 등록하세요.".into())
+    } else {
+        None
+    };
+    if io::stdout().is_terminal() {
+        if rows.len() > 1 {
+            print!("{}", aligned(&rows));
+        }
+        if let Some(notice) = notice {
+            println!("{notice}");
+        }
+    } else {
+        // Scripts read this table, so its format stays and the notice goes elsewhere.
+        for row in rows {
+            println!("{}", row.join("\t"));
+        }
+        if let Some(notice) = notice {
+            eprintln!("{notice}");
         }
     }
     Ok(())
+}
+
+/// Pads all but the last column to its widest cell. Hangul takes two terminal columns.
+fn aligned<const N: usize>(rows: &[[String; N]]) -> String {
+    let widths: [usize; N] =
+        std::array::from_fn(|i| rows.iter().map(|row| row[i].width()).max().unwrap_or(0));
+    let mut text = String::new();
+    for row in rows {
+        let mut line = String::new();
+        for (cell, width) in row.iter().zip(widths) {
+            line.push_str(cell);
+            line.push_str(&" ".repeat(width - cell.width() + 2));
+        }
+        text.push_str(line.trim_end());
+        text.push('\n');
+    }
+    text
 }
 
 pub fn logs(name: Option<&str>, tail: usize, follow: bool) -> Result<()> {
@@ -976,5 +1028,26 @@ pub fn logs(name: Option<&str>, tail: usize, follow: bool) -> Result<()> {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_align_with_hangul_names() {
+        let rows = [
+            ["프로젝트", "상태", "진단"],
+            ["한글 앱", "running", ""],
+            ["  └ a-long-server", "failed", "서버 종료"],
+        ]
+        .map(|row| row.map(str::to_owned));
+        assert_eq!(
+            aligned(&rows),
+            "프로젝트           상태     진단\n\
+             한글 앱            running\n\
+             \x20 └ a-long-server  failed   서버 종료\n"
+        );
     }
 }

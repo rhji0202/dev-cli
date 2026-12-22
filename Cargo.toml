@@ -30,6 +30,7 @@ strsim = "0.11"
 tempfile = "3"
 toml = "1.1"
 toml_edit = "0.25"
+unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
