@@ -1,5 +1,9 @@
 # 변경 기록
 
+## 미출시
+
+- `dev branch create`가 변경하거나 추적하지 않은 파일이 있어도 브랜치를 만듭니다. 현재 커밋에 브랜치만 추가하고 작업 파일과 인덱스는 바꾸지 않습니다. merge나 rebase 진행 중이면 이전처럼 거부합니다.
+
 ## 2.3.1
 
 - `dev ps`, 대시보드, `dev workspace status`, `dev remove`가 compose 서비스의 상태를 시작할 때와 같은 환경 변수로 조회합니다. 이전에는 `dev env`에 저장한 필수 변수가 있으면 `unknown`으로 표시되고, `COMPOSE_PROJECT_NAME`을 저장하면 다른 compose 프로젝트의 상태를 봤습니다. 이런 서비스가 실행 중이면 `dev remove`가 거부합니다.

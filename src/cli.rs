@@ -377,7 +377,7 @@ pub enum Branch {
         /// 프로젝트 이름 또는 별칭
         name: String,
     },
-    /// 현재 커밋에서 로컬 브랜치를 만듭니다
+    /// 현재 커밋에서 로컬 브랜치를 만듭니다. 전환하지 않으며 작업 파일은 그대로 둡니다
     Create(BranchTarget),
     /// 기존 로컬 브랜치로 전환합니다
     Switch(BranchTarget),

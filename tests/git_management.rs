@@ -427,6 +427,56 @@ fn branch_lifecycle_and_worktree_protection() {
     }
 }
 
+// Creating a branch only adds a ref, so files in progress are no reason to refuse.
+#[test]
+fn branch_create_keeps_files_in_progress() {
+    let lab = Lab::new();
+    fs::write(lab.repo.join("staged"), "staged").unwrap();
+    lab.git(&lab.repo, &["add", "staged"]);
+    fs::write(lab.repo.join("tracked"), "changed").unwrap();
+    fs::write(lab.repo.join("note"), "untracked").unwrap();
+    let state = || {
+        (
+            lab.git(&lab.repo, &["status", "--porcelain=v2", "--branch"]),
+            lab.git(&lab.repo, &["diff", "HEAD"]),
+            fs::read(lab.repo.join(".git/index")).unwrap(),
+        )
+    };
+    let before = state();
+    let create = |name: &str, code| lab.dev(&["branch", "create", "team", name, "--apply"], code);
+    let branches = || lab.git(&lab.repo, &["branch", "--format=%(refname:short)"]);
+
+    lab.dev(&["branch", "create", "team", "topic"], 0);
+    assert_eq!(branches().trim(), "main");
+    create("topic", 0);
+    assert_eq!(
+        lab.git(&lab.repo, &["rev-parse", "topic"]),
+        lab.git(&lab.repo, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(state(), before);
+
+    // The other protections stay.
+    assert!(create("topic", 1).contains("이미 존재"));
+    for action in ["switch", "delete"] {
+        let refused = lab.dev(&["branch", action, "team", "topic", "--apply"], 1);
+        assert!(refused.contains("작업 파일 보존"), "{refused}");
+    }
+    let git = lab.repo.join(".git");
+    fs::write(git.join("MERGE_HEAD"), "").unwrap();
+    assert!(create("other", 1).contains("merge 진행 중"));
+    fs::remove_file(git.join("MERGE_HEAD")).unwrap();
+    fs::create_dir(git.join("rebase-merge")).unwrap();
+    assert!(create("other", 1).contains("rebase 진행 중"));
+    fs::remove_dir(git.join("rebase-merge")).unwrap();
+    assert!(!branches().contains("other"));
+
+    lab.git(
+        &lab.repo,
+        &["update-index", "--assume-unchanged", "tracked"],
+    );
+    create("hidden", 0);
+}
+
 // A slow checkout, such as LFS or a large repository, must not be stopped halfway.
 #[test]
 #[ignore = "takes over a minute"]
