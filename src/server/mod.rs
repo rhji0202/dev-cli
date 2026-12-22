@@ -230,16 +230,28 @@ fn canonical(catalog: &Catalog, dir: &Path, name: &str, allow_removed: bool) -> 
     }
 }
 
+/// The project of the current folder, with a notice that names it.
+fn current(catalog: &Catalog) -> Result<(String, String)> {
+    let name = catalog.current()?;
+    let notice = format!(
+        "현재 폴더의 프로젝트: {name} ({})",
+        catalog.path(name).display()
+    );
+    Ok((name.to_owned(), notice))
+}
+
 /// A project name acts on all of the project's servers; down runs in reverse start order.
 pub fn action(args: ServerTarget, action: Action) -> Result<()> {
     let config = config_dir()?;
     let catalog = Catalog::load()?;
-    let name = canonical(
-        &catalog,
-        &config,
-        &args.name,
-        matches!(action, Action::Down),
-    )?;
+    let name = match &args.name {
+        Some(name) => canonical(&catalog, &config, name, matches!(action, Action::Down))?,
+        None => {
+            let (name, notice) = current(&catalog)?;
+            println!("{notice}");
+            name
+        }
+    };
     let mut servers = selected(&catalog, &config, &name, action)?;
     if servers == [name.as_str()] {
         return one(&catalog, &config, &name, action, args.dry_run, false);
@@ -898,11 +910,19 @@ pub fn list(ports: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn logs(name: &str, tail: usize, follow: bool) -> Result<()> {
+pub fn logs(name: Option<&str>, tail: usize, follow: bool) -> Result<()> {
     let dir = config_dir()?;
     let runtime = dir.join("runtime");
     let catalog = Catalog::load()?;
-    let name = canonical(&catalog, &dir, name, true)?;
+    let name = match name {
+        Some(name) => canonical(&catalog, &dir, name, true)?,
+        None => {
+            let (name, notice) = current(&catalog)?;
+            // Standard output carries only the log.
+            eprintln!("{notice}");
+            name
+        }
+    };
     if plan::compose_servers(&dir)?.contains(&name) {
         let plan = plan::resolve(&catalog, &name, &dir)?;
         let env = plan::variables(&catalog, &dir, &name)?;
@@ -910,7 +930,20 @@ pub fn logs(name: &str, tail: usize, follow: bool) -> Result<()> {
     }
     let target = Target::new(&runtime, &name);
     let path = target.dir.join("server.log");
-    crate::safe_fs::inspect(&path)?;
+    let missing = crate::safe_fs::inspect(&path)?.is_none();
+    if catalog.owner(&name) == Some(name.as_str()) {
+        let mut servers = plan::project_servers(&catalog, &dir, &name)?;
+        servers.retain(|server| *server != name);
+        // Without its own settings, the project's log is a leftover unless that server still runs.
+        if !servers.is_empty()
+            && (missing || plan::implicit(&catalog, &dir, &name)? && !target.held()?)
+        {
+            return Err(Error::config(format!(
+                "{name}: 로그를 볼 서버를 지정하세요.\n  dev logs {}",
+                servers.join("\n  dev logs ")
+            )));
+        }
+    }
     let mut log =
         File::open(path).map_err(|e| Error::run(format!("{name}: 로그를 열 수 없습니다: {e}")))?;
     // Scan backwards in fixed size blocks, then stream bytes (including partial lines).
