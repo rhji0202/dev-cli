@@ -1,11 +1,12 @@
 // Docker runs compose services detached, outside any supervised process tree,
 // so their lifecycle and status go through the docker compose CLI instead.
-use super::{Plan, ServerRow};
-use crate::{Error, Result, environment::Variables, safe_fs::error};
+use super::{LOGGED_SECRET, Plan, ServerRow, copy_masked, mask, plan, secrets};
+use crate::{Error, Result, catalog::Catalog, environment::Variables, safe_fs::error};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    io::{self, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -22,8 +23,19 @@ fn service(plan: &Plan) -> &str {
     plan.compose.as_deref().expect("compose plan")
 }
 
-fn run(name: &str, mut cmd: Command) -> Result<()> {
-    let status = cmd.status().map_err(error)?;
+// Docker can quote variable values in its errors, so they are masked on the way to the terminal.
+fn run(name: &str, mut cmd: Command, secrets: &[Vec<u8>]) -> Result<()> {
+    let status = if secrets.is_empty() {
+        cmd.status()
+    } else {
+        cmd.stderr(Stdio::piped()).spawn().and_then(|mut child| {
+            copy_masked(child.stderr.take().unwrap(), secrets, |line| {
+                let _ = io::stderr().write_all(line);
+            });
+            child.wait()
+        })
+    }
+    .map_err(error)?;
     if status.success() {
         Ok(())
     } else {
@@ -38,7 +50,7 @@ pub(super) fn up(name: &str, plan: &Plan, env: &Variables) -> Result<()> {
     cmd.args(["up", "-d", "--wait", "--wait-timeout"])
         .arg(plan.startup.to_string())
         .arg(service(plan));
-    run(name, cmd)?;
+    run(name, cmd, &secrets(env, 1))?;
     println!("{name}: running");
     Ok(())
 }
@@ -46,7 +58,7 @@ pub(super) fn up(name: &str, plan: &Plan, env: &Variables) -> Result<()> {
 pub(super) fn down(name: &str, plan: &Plan, env: &Variables) -> Result<()> {
     let mut cmd = compose(plan, env);
     cmd.args(["stop", service(plan)]);
-    run(name, cmd)?;
+    run(name, cmd, &secrets(env, 1))?;
     println!("{name}: stopped");
     Ok(())
 }
@@ -64,17 +76,19 @@ pub(super) fn logs(
         cmd.arg("--follow");
     }
     cmd.arg(service(plan));
-    run(name, cmd)
+    // The container's own error output passes through here as well.
+    run(name, cmd, &secrets(env, LOGGED_SECRET))
 }
 
 // `docker compose ps --format json` prints one object per line, or one array in older releases.
-fn list(plan: &Plan) -> std::result::Result<Vec<Value>, String> {
-    let out = compose(plan, &Variables::default())
+fn list(plan: &Plan, env: &Variables) -> std::result::Result<Vec<Value>, String> {
+    let out = compose(plan, env)
         .args(["ps", "--all", "--format", "json"])
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = mask(&out.stderr, &secrets(env, 1));
+        let stderr = String::from_utf8_lossy(&stderr);
         return Err(stderr
             .lines()
             .find(|l| !l.trim().is_empty())
@@ -132,16 +146,24 @@ fn row(items: &[Value], service: &str) -> ServerRow {
     }
 }
 
-/// Status rows for compose servers, with one `docker compose ps` per project folder.
-pub(super) fn status(servers: Vec<(String, Result<Plan>)>) -> BTreeMap<String, ServerRow> {
-    let mut listed = BTreeMap::<PathBuf, std::result::Result<Vec<Value>, String>>::new();
-    servers
+/// Status rows for compose servers, queried with the variables they start with. Servers that share
+/// a folder and variables share one `docker compose ps`.
+pub(super) fn status(
+    catalog: &Catalog,
+    dir: &Path,
+    names: Vec<String>,
+) -> BTreeMap<String, ServerRow> {
+    type Listed = std::result::Result<Vec<Value>, String>;
+    let mut listed = BTreeMap::<(PathBuf, Variables), Listed>::new();
+    names
         .into_iter()
-        .map(|(name, plan)| {
-            let row = match plan {
-                Ok(plan) => match listed
-                    .entry(plan.cwd.clone())
-                    .or_insert_with(|| list(&plan))
+        .map(|name| {
+            let server = plan::resolve(catalog, &name, dir)
+                .and_then(|plan| Ok((plan, plan::variables(catalog, dir, &name)?)));
+            let row = match server {
+                Ok((plan, env)) => match listed
+                    .entry((plan.cwd.clone(), env.clone()))
+                    .or_insert_with(|| list(&plan, &env))
                 {
                     Ok(items) => row(items, service(&plan)),
                     Err(e) => unknown(e.clone()),

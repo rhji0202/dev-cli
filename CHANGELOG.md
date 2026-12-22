@@ -1,5 +1,10 @@
 # 변경 기록
 
+## 미출시
+
+- `dev ps`, 대시보드, `dev workspace status`, `dev remove`가 compose 서비스의 상태를 시작할 때와 같은 환경 변수로 조회합니다. 이전에는 `dev env`에 저장한 필수 변수가 있으면 `unknown`으로 표시되고, `COMPOSE_PROJECT_NAME`을 저장하면 다른 compose 프로젝트의 상태를 봤습니다. 이런 서비스가 실행 중이면 `dev remove`가 거부합니다.
+- compose 명령의 오류와 상태 진단에서 `dev env`에 저장한 값을 가립니다.
+
 ## 2.3.0
 
 - `dev add`와 `dev init`이 저장소의 origin을 HTTPS 주소로 바꿔 `remote`에 저장하므로, 등록 목록만으로 새 PC에서 `dev bootstrap`과 `dev clone`으로 복원할 수 있습니다. 주소에 포함된 사용자 이름과 토큰은 저장하지 않습니다. 지원하지 않는 주소면 등록만 하고 알립니다. 이전에는 주소를 저장하지 않아 복제를 건너뛰었습니다.
