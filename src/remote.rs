@@ -41,6 +41,43 @@ pub fn https(url: &str) -> Option<&str> {
     }
     Some(rest)
 }
+
+// Userinfo is dropped, never stored. SSH is mapped only for hosts whose HTTPS path is identical.
+fn portable_origin(raw: &str) -> Option<String> {
+    let (host, path) = if let Some(rest) = raw.strip_prefix("https://") {
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        (host, path)
+    } else {
+        let (host, path) = match raw.strip_prefix("git@") {
+            Some(rest) => rest.split_once(':')?,
+            None => raw.strip_prefix("ssh://git@")?.split_once('/')?,
+        };
+        ["github.com", "gitlab.com", "bitbucket.org"]
+            .iter()
+            .any(|h| host.eq_ignore_ascii_case(h))
+            .then_some((host, path))?
+    };
+    let url = format!("https://{host}/{}", path.trim_end_matches('/'));
+    https(&url)?;
+    Some(url)
+}
+
+/// HTTPS clone address of a local checkout. The error is a reason that never contains the raw origin.
+pub fn discover(path: &Path) -> std::result::Result<String, String> {
+    let actual = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    // Git cannot resolve relative worktree pointers below a verbatim path.
+    let actual = match actual.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(s) => PathBuf::from(s),
+        None => actual,
+    };
+    let raw = git()
+        .and_then(|program| origin(&actual, &program))
+        .map_err(|e| e.message)?
+        .ok_or("origin이 없습니다.")?;
+    portable_origin(&raw).ok_or_else(|| "지원하지 않는 origin 주소입니다.".into())
+}
+
 pub fn git() -> Result<PathBuf> {
     let p = platform::find_tool("git").map_err(Error::run)?;
     #[cfg(windows)]
@@ -51,6 +88,74 @@ pub fn git() -> Result<PathBuf> {
 }
 
 pub(crate) fn command(program: &Path, cwd: &Path) -> Command {
+    let mut cmd = isolated(program, cwd);
+    cmd.args(["-c", "credential.helper="]);
+    cmd
+}
+
+// Only credential.* leaves the user's system and global configuration. Hooks, templates,
+// URL rewriting, redirects and terminal prompts stay blocked as in `command`.
+fn authenticated(program: &Path, cwd: &Path) -> Result<Command> {
+    let failure =
+        || Error::run("Git 인증 설정을 읽을 수 없습니다. git config --global --list로 확인하세요.");
+    let mut read = crate::git::command(program, cwd);
+    read.env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .args(["config", "--null", "--get-regexp", r"^credential\."]);
+    let (status, data) = platform::capture_status(&mut read, Duration::from_secs(10), 65536)
+        .map_err(|_| failure())?;
+    if !(status.success() || status.code() == Some(1) && data.is_empty()) || data.len() >= 65536 {
+        return Err(failure());
+    }
+    let text = String::from_utf8(data).map_err(|_| failure())?;
+
+    let mut cmd = isolated(program, cwd);
+    // Credential helpers find their own stores and settings through these.
+    for name in [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "ProgramData",
+        "ProgramFiles",
+        "USERNAME",
+        "USER",
+        "LOGNAME",
+        "GH_CONFIG_DIR",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+    ] {
+        match env::var_os(name) {
+            Some(v) => cmd.env(name, v),
+            None => cmd.env_remove(name),
+        };
+    }
+    cmd.envs(env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("GCM_")));
+    // The environment keeps inline helper commands out of the process arguments. The empty
+    // helper first drops any built into Git, because the list already contains them.
+    let mut count = 0;
+    let entries = text.split_terminator('\0').map(|entry| {
+        // A key without a value is Git's shorthand for true.
+        entry.split_once('\n').unwrap_or((entry, "true"))
+    });
+    for (key, value) in std::iter::once(("credential.helper", "")).chain(entries) {
+        cmd.env(format!("GIT_CONFIG_KEY_{count}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{count}"), value);
+        count += 1;
+    }
+    // The real home would otherwise bring the user's global attributes back.
+    cmd.env("GIT_CONFIG_COUNT", count.to_string())
+        .arg("-c")
+        .arg(format!("core.attributesFile={NULL}"));
+    Ok(cmd)
+}
+
+const NULL: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
+fn isolated(program: &Path, cwd: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear();
     for name in [
@@ -72,13 +177,12 @@ pub(crate) fn command(program: &Path, cwd: &Path) -> Command {
     {
         cmd.env("PATH", path);
     }
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     cmd.current_dir(cwd)
         .env("HOME", cwd)
         .env("USERPROFILE", cwd)
-        .env("XDG_CONFIG_HOME", null)
+        .env("XDG_CONFIG_HOME", NULL)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", null)
+        .env("GIT_CONFIG_GLOBAL", NULL)
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -86,14 +190,12 @@ pub(crate) fn command(program: &Path, cwd: &Path) -> Command {
         .env("GIT_ALLOW_PROTOCOL", "")
         .args([
             "-c",
-            "credential.helper=",
-            "-c",
             "core.fsmonitor=false",
             "-c",
             "http.followRedirects=false",
         ])
         .arg("-c")
-        .arg(format!("core.hooksPath={null}"))
+        .arg(format!("core.hooksPath={NULL}"))
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     cmd
@@ -209,13 +311,50 @@ pub fn source(url: &str, mirror: Option<&Path>) -> Result<Option<PathBuf>> {
         })
         .transpose()
 }
+// Git diagnostics can contain credentials, so only a fixed explanation is returned.
+fn clone_failure(url: &str, stderr: &[u8]) -> Error {
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
+    let host = https(url)
+        .and_then(|s| s.split_once('/'))
+        .map_or("", |(host, _)| host);
+    Error::run(
+        if has(&[
+            "authentication failed",
+            "could not read username",
+            "could not read password",
+            "terminal prompts disabled",
+            "error: 401",
+        ]) {
+            format!(
+                "Git 복제 실패: {host} 인증이 없거나 거부되었습니다. git ls-remote {url} 명령으로 로그인한 뒤 다시 실행하세요."
+            )
+        } else if has(&["not found", "error: 403", "error: 404"]) {
+            format!(
+                "Git 복제 실패: 저장소가 없거나 {host}에 로그인한 계정에 접근 권한이 없습니다. 주소와 계정을 확인하고 git ls-remote {url} 명령이 성공하면 다시 실행하세요."
+            )
+        } else if has(&["unable to access"]) && !has(&["returned error"]) {
+            format!(
+                "Git 복제 실패: {host}에 연결할 수 없습니다. 네트워크를 확인한 뒤 다시 실행하세요."
+            )
+        } else {
+            "Git 복제 실패. 주소, 접근 권한, 네트워크 또는 미러를 확인하세요.".into()
+        },
+    )
+}
+
 pub fn clone_into(url: &str, mirror: Option<&Path>, stage: &Path) -> Result<PathBuf> {
     let program = git()?;
     let src = source(url, mirror)?;
-    let protocol = if src.is_some() { "file" } else { "https" };
     let dest = stage.join("repo");
-    let mut cmd = command(&program, stage);
+    let (protocol, mut cmd) = if src.is_some() {
+        ("file", command(&program, stage))
+    } else {
+        ("https", authenticated(&program, stage)?)
+    };
+    // Untranslated diagnostics are needed to recognize the cause of a failure.
     cmd.env("GIT_ALLOW_PROTOCOL", protocol)
+        .env("LC_ALL", "C")
         .args([
             "clone",
             "--no-local",
@@ -229,12 +368,81 @@ pub fn clone_into(url: &str, mirror: Option<&Path>, stage: &Path) -> Result<Path
                 .unwrap_or(OsStr::new(url)),
         )
         .arg(&dest);
-    platform::capture(&mut cmd, Duration::from_secs(600), 0).map_err(|_| {
-        Error::run("Git 복제 실패. 주소, 접근 권한, 네트워크 또는 미러를 확인하세요.")
-    })?;
+    let out = platform::capture_streams(&mut cmd, Duration::from_secs(600), 0, 65536)
+        .map_err(|e| Error::run(format!("Git 복제 실패: {e}")))?;
+    if !out.status.success() {
+        return Err(clone_failure(url, &out.stderr));
+    }
     if src.is_some() {
         platform::probe(command(&program, &dest).args(["remote", "set-url", "origin", url]))
             .map_err(|_| Error::run("복제한 저장소에 origin을 설정할 수 없습니다."))?;
     }
     Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clone_failures_explain_the_cause_without_git_output() {
+        let url = "https://github.com/example/widget.git";
+        for (stderr, expected) in [
+            (
+                "fatal: Authentication failed for 'https://u:secret@github.com/'",
+                "로그인",
+            ),
+            (
+                "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+                "로그인",
+            ),
+            (
+                "remote: Repository not found.\nfatal: repository 'secret' not found",
+                "접근 권한",
+            ),
+            (
+                "fatal: unable to access 'secret': Could not resolve host: github.com",
+                "네트워크",
+            ),
+            (
+                "fatal: unable to access 'secret': The requested URL returned error: 301",
+                "미러",
+            ),
+            ("fatal: secret", "미러"),
+        ] {
+            let message = clone_failure(url, stderr.as_bytes()).message;
+            assert!(message.contains(expected), "{message}");
+            assert!(!message.contains("secret"), "{message}");
+        }
+    }
+    #[test]
+    fn origins_become_https_without_userinfo() {
+        const URL: &str = "https://github.com/example/widget.git";
+        for raw in [
+            URL,
+            "https://github.com/example/widget.git/",
+            "https://user@github.com/example/widget.git",
+            "https://user:secret@github.com/example/widget.git",
+            "https://user:s@cret@github.com/example/widget.git",
+            "git@github.com:example/widget.git",
+            "ssh://git@github.com/example/widget.git",
+        ] {
+            assert_eq!(portable_origin(raw).as_deref(), Some(URL), "{raw}");
+        }
+        for raw in [
+            "",
+            "http://github.com/example/widget.git",
+            "https://github.com:8443/example/widget.git",
+            "https://github.com/example/widget.git?token=secret",
+            "https://user:sec/ret@github.com/example/widget.git",
+            "https://a.example/x/y\0https://b.example/x/y",
+            "git@work-alias:example/widget.git",
+            "git@host.example:example/widget.git",
+            "ssh://git@github.com:22/example/widget.git",
+            "../widget.git",
+            "C:/mirror/widget.git",
+            "ext::sh -c secret",
+        ] {
+            assert_eq!(portable_origin(raw), None, "{raw}");
+        }
+    }
 }

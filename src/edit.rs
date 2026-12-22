@@ -1,7 +1,7 @@
 use crate::{
     Error, Result,
     catalog::{self, Catalog, Kind},
-    scan,
+    remote, scan,
     server::{self, Removal},
     storage::{self, Snapshot},
 };
@@ -45,6 +45,15 @@ fn change(
     dry: bool,
     edit: impl FnOnce(&Catalog, &mut DocumentMut, &mut DocumentMut) -> Result<Edit>,
 ) -> Result<()> {
+    let message = update(dry, edit)?;
+    println!("{}{message}", if dry { "[dry-run] " } else { "" });
+    Ok(())
+}
+
+fn update(
+    dry: bool,
+    edit: impl FnOnce(&Catalog, &mut DocumentMut, &mut DocumentMut) -> Result<Edit>,
+) -> Result<String> {
     let dir = catalog::config_dir()?;
     let _lock = (!dry).then(|| storage::writer(&dir)).transpose()?;
     let original = if dry {
@@ -69,17 +78,44 @@ fn change(
         },
     };
     Catalog::parse(&dir, &after)?;
-    if dry {
-        println!("[dry-run] {message}");
-    } else {
+    if !dry {
         let save = || storage::save(&dir, original, after);
         match removal {
             Some(removal) => removal.apply(&dir, save)?,
             None => save()?,
         }
-        println!("{message}");
     }
+    Ok(message)
+}
+
+/// Adds clone addresses to registered projects that have none.
+pub fn add_remotes(remotes: &[(&str, String)]) -> Result<()> {
+    update(false, |catalog, shared, _| {
+        let projects = table(shared, "projects")?;
+        for (name, url) in remotes {
+            if catalog
+                .projects
+                .get(*name)
+                .is_some_and(|p| p.remote.is_none())
+                && let Some(project) = projects.get_mut(name).and_then(Item::as_table_like_mut)
+            {
+                project.insert("remote", value(url));
+            }
+        }
+        Ok(Edit {
+            message: String::new(),
+            local_changed: false,
+            removal: None,
+        })
+    })?;
     Ok(())
+}
+
+pub(crate) fn remote_message(remote: &std::result::Result<String, String>) -> String {
+    match remote {
+        Ok(url) => format!("복제 정보: {url}"),
+        Err(reason) => format!("복제 정보 없음: {reason} 새 PC에서 자동으로 복원할 수 없습니다."),
+    }
 }
 
 fn utf8(path: &Path) -> Result<&str> {
@@ -157,6 +193,10 @@ pub fn add(path: &Path, name: Option<String>, aliases: Vec<String>, dry: bool) -
         let mut project = Table::new();
         project.insert("kind", value(kind.to_string()));
         project.insert("path", value(&path));
+        let remote = (kind == Kind::Repo).then(|| remote::discover(&actual));
+        if let Some(Ok(url)) = &remote {
+            project.insert("remote", value(url));
+        }
         if !aliases.is_empty() {
             project.insert("aliases", value(aliases.iter().collect::<Array>()));
         }
@@ -169,8 +209,12 @@ pub fn add(path: &Path, name: Option<String>, aliases: Vec<String>, dry: bool) -
         } else {
             ""
         };
+        let mut message = format!("등록: {name}   {kind}   {}{location}", input.display());
+        if let Some(remote) = &remote {
+            message.push_str(&format!("\n{}", remote_message(remote)));
+        }
         Ok(Edit {
-            message: format!("등록: {name}   {kind}   {}{location}", input.display()),
+            message,
             local_changed: external,
             removal: None,
         })

@@ -1,7 +1,10 @@
 # 변경 기록
 
-## 미출시
+## 2.3.0
 
+- `dev add`와 `dev init`이 저장소의 origin을 HTTPS 주소로 바꿔 `remote`에 저장하므로, 등록 목록만으로 새 PC에서 `dev bootstrap`과 `dev clone`으로 복원할 수 있습니다. 주소에 포함된 사용자 이름과 토큰은 저장하지 않습니다. 지원하지 않는 주소면 등록만 하고 알립니다. 이전에는 주소를 저장하지 않아 복제를 건너뛰었습니다.
+- `dev doctor --fix`가 이미 등록한 저장소의 빠진 `remote`를 찾아 보여 주고 `--apply`로 저장합니다. 이미 있는 `remote`는 바꾸지 않습니다.
+- `dev clone`, `dev bootstrap`, `dev doctor --fix`가 `--apply`로 HTTPS 복제할 때 사용자의 Git 인증 도우미를 사용해 비공개 저장소도 복제합니다. 시스템·전역 Git 설정에서 `credential` 설정만 읽으며, 등록 목록에 적힌 호스트로 그 호스트용 인증이 전송됩니다. 훅, 템플릿, URL 재작성, HTTP 리디렉션, 터미널 암호 입력은 계속 사용하지 않습니다. 복제에 실패하면 인증, 접근 권한, 네트워크 중 원인과 다음 행동을 알립니다.
 - `dev git sync --apply`, `dev branch switch --apply`, `dev worktree add --apply`처럼 저장소를 바꾸는 Git 명령을 60초에 강제 종료하지 않습니다. 이전에는 체크아웃이 오래 걸리면 파일 일부만 갱신되고 `index.lock`이 남았습니다. 조회(60초)와 fetch(120초)의 제한은 그대로입니다.
 - `dev workspace up|restart <그룹>`이 그룹에 있는 프로젝트를 `dev up <프로젝트>`와 같은 서버로 시작합니다. 이전에는 추가 서버 대신 루트 `scripts.dev`를 실행했습니다. 프로젝트의 compose 서비스도 함께 시작하며, 그룹의 `down`은 compose 서비스를 종료하지 않습니다.
 - 프로젝트에 설정한 환경 변수를 추가 서버와 compose 명령에도 전달합니다. 같은 이름을 서버에 직접 설정하면 그 값이 우선합니다. 이전에는 `dev env set <프로젝트>`가 성공해도 추가 서버에 적용되지 않았습니다.

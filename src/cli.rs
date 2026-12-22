@@ -266,7 +266,7 @@ pub enum Commands {
         /// 결과를 JSON으로 출력합니다
         #[arg(long)]
         json: bool,
-        /// 개발 루트 생성과 누락된 저장소 복제를 계획합니다
+        /// 개발 루트 생성, 빠진 복제 주소(remote) 추가, 누락된 저장소 복제 계획을 표시합니다
         #[arg(long)]
         fix: bool,
         /// --fix 계획을 실제 적용합니다
