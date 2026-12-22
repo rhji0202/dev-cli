@@ -873,6 +873,160 @@ fn logs_of_a_project_name_its_additional_servers() {
 }
 
 #[test]
+fn ps_hides_projects_without_anything_to_look_at() {
+    let f = Fixture::new();
+    let docker = FakeDocker::new(&f);
+    let ps = |args: &[&str]| {
+        let path = std::env::join_paths(
+            std::iter::once(docker.bin.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let out = f
+            .cmd()
+            .env("PATH", path)
+            .env("FAKE_DOCKER_LOG", &docker.log)
+            .env("FAKE_DOCKER_PS", &docker.ps)
+            .arg("ps")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (text(out.stdout), text(out.stderr))
+    };
+    let catalog = f.config.join("projects.toml");
+    let base = fs::read_to_string(&catalog).unwrap();
+    fs::write(
+        &catalog,
+        format!(
+            "{base}[projects.app]\nkind='repo'\npath='app'\n[projects.idle]\nkind='repo'\npath='idle'\n"
+        ),
+    )
+    .unwrap();
+    let mut servers = fs::read_to_string(f.config.join("servers.toml")).unwrap();
+    for name in ["db", "cache"] {
+        servers.push_str(&format!(
+            "[servers.app-{name}]\nproject='app'\ncompose='{name}'\n"
+        ));
+    }
+    fs::write(f.config.join("servers.toml"), servers).unwrap();
+    fs::create_dir(f.project.parent().unwrap().join("app")).unwrap();
+
+    let header = "프로젝트\t상태\tPID\tTCP\t진단\n";
+    let (table, notice) = ps(&[]);
+    assert_eq!(table, header);
+    assert!(
+        notice.contains("3개") && notice.contains("dev ps --all"),
+        "{notice}"
+    );
+    let (all, notice) = ps(&["--all"]);
+    assert_eq!(
+        all,
+        format!(
+            "{header}app\tstopped\t-\t-\t\n  ├ app-cache\tstopped\t-\t-\t\n  └ app-db\tstopped\t-\t-\t\nidle\tstopped\t-\t-\t\ntest-app\tstopped\t-\t-\t\n"
+        )
+    );
+    assert!(notice.is_empty(), "{notice}");
+
+    // One server worth a look brings the whole project, including its stopped servers.
+    fs::write(&docker.ps, r#"{"Service":"db","State":"running"}"#).unwrap();
+    let (table, notice) = ps(&[]);
+    assert_eq!(
+        table,
+        format!(
+            "{header}app\tpartial\t-\t-\t\n  ├ app-cache\tstopped\t-\t-\t\n  └ app-db\trunning\t-\t-\t\n"
+        )
+    );
+    assert!(notice.contains("2개"), "{notice}");
+    // A failed server counts, although its project is summarized as stopped.
+    fs::write(&docker.ps, "").unwrap();
+    let own = fs::read_to_string(f.config.join("servers.toml")).unwrap();
+    f.configure("nonexistent_test_exits_immediately", f.port);
+    let failing = fs::read_to_string(f.config.join("servers.toml"))
+        .unwrap()
+        .replace("[servers.test-app]", "[servers.web]\nproject='test-app'");
+    fs::write(
+        f.config.join("servers.toml"),
+        format!("{failing}[servers.web-db]\nproject='test-app'\ncompose='db'\n"),
+    )
+    .unwrap();
+    f.run(&["up", "web"], false);
+    let (table, _) = ps(&[]);
+    assert!(
+        table.contains("test-app\tstopped\t")
+            && table.contains("├ web\tfailed\t")
+            && table.contains("└ web-db\tstopped\t")
+            && !table.contains("idle"),
+        "{table}"
+    );
+    fs::write(f.config.join("servers.toml"), own).unwrap();
+}
+
+#[test]
+fn log_is_replaced_while_the_server_runs() {
+    const LIMIT: u64 = 10 * 1024 * 1024;
+    let f = Fixture::new();
+    f.run(&["up", "ta"], true);
+    f.run(&["down", "ta"], true);
+    let record = fs::read_dir(f.config.join("runtime"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().is_dir())
+        .unwrap()
+        .path();
+    let [previous, current] = ["server.log.1", "server.log"].map(|n| record.join(n));
+    // Almost full, without writing that much.
+    let file = fs::OpenOptions::new().write(true).open(&current).unwrap();
+    file.set_len(LIMIT - 400).unwrap();
+    drop(file);
+    let mut file = fs::OpenOptions::new().append(true).open(&current).unwrap();
+    file.write_all(b"\nlast line of the first run").unwrap();
+    drop(file);
+
+    f.run(&["up", "ta"], true);
+    let start = Instant::now();
+    loop {
+        let logs = f.run(&["logs", "ta", "--tail", "20"], true);
+        let (before, run) = logs.rsplit_once("\n===== ").unwrap();
+        assert!(before.ends_with("last line of the first run"));
+        assert!(run.lines().next().unwrap().ends_with(" 시작 ====="));
+        if run.contains("fixture stdout") && run.contains("fixture stderr") {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(50));
+    }
+    let follow = f
+        .cmd()
+        .args(["logs", "ta", "--tail", "0", "--follow"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(500));
+    let pid = probe(f.port).unwrap();
+    for _ in 1..60 {
+        assert_eq!(probe(f.port), Some(pid));
+    }
+    let start = Instant::now();
+    let accepted = "client accepted\n";
+    while f.run(&["logs", "ta", "--tail", "60"], true) != accepted.repeat(60) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(fs::metadata(&previous).unwrap().len() <= LIMIT);
+    assert!(fs::metadata(&current).unwrap().len() < 2000);
+    assert!(f.run(&["ps"], true).contains("test-app\trunning\t"));
+    thread::sleep(Duration::from_millis(500));
+    f.run(&["down", "ta"], true);
+    let followed = checked(follow.wait_with_output().unwrap(), true);
+    assert_eq!(followed, accepted.repeat(60));
+
+    f.run(&["remove", "ta"], true);
+    assert!(!record.exists());
+}
+
+#[test]
 fn completions_cover_the_command_tree() {
     let f = Fixture::new();
     for shell in ["powershell", "zsh"] {
@@ -1153,7 +1307,7 @@ fn existing_catalog_names_and_aliases() {
     let shared: toml::Table = toml::from_str(contents.trim_start_matches('\u{feff}')).unwrap();
     let projects = shared["projects"].as_table().unwrap();
     assert!(!projects.is_empty());
-    let ps = f.run(&["ps"], true);
+    let ps = f.run(&["ps", "--all"], true);
     for (key, project) in projects {
         assert!(
             ps.lines()
@@ -1364,7 +1518,7 @@ fn compose_services_follow_their_project() {
     );
     assert!(
         docker
-            .run(&f, &["ps"], true)
+            .run(&f, &["ps", "--all"], true)
             .contains("  └ test-db\tstopped\t")
     );
 
@@ -1445,7 +1599,7 @@ fn compose_status_uses_the_variables_of_its_server() {
         "{ps}"
     );
     fs::write(&docker.ps, "").unwrap();
-    let ps = docker.run(&f, &["ps"], true);
+    let ps = docker.run(&f, &["ps", "--all"], true);
     assert!(ps.contains("db-a\tstopped\t"), "{ps}");
 
     // The value set on the server wins, and servers in one folder can be separate projects.
@@ -1531,7 +1685,7 @@ fn project_without_own_server_summarizes_its_servers() {
         fs::write(&docker.ps, rows.join("\n")).unwrap();
     };
     let shows = |phase: &str| {
-        let ps = docker.run(&f, &["ps"], true);
+        let ps = docker.run(&f, &["ps", "--all"], true);
         assert!(ps.contains(&format!("\ntest-app\t{phase}\t-\t-\t")), "{ps}");
         let dashboard = docker.run(&f, &["dashboard", "--once"], true);
         assert!(

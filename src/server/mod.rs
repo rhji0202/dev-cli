@@ -1,6 +1,7 @@
 mod compose;
 pub mod dashboard;
 mod listeners;
+mod log;
 mod plan;
 mod removal;
 mod tree;
@@ -20,13 +21,14 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+use unicode_width::UnicodeWidthStr;
 
 const POLL: Duration = Duration::from_millis(80);
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -559,44 +561,27 @@ pub fn supervise() -> Result<()> {
 }
 
 fn run_child(target: &Target, state: &mut State, plan: Plan, env: Variables) -> Result<()> {
-    let log_path = target.dir.join("server.log");
-    crate::safe_fs::inspect(&log_path)?;
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    for path in log::paths(&target.dir) {
+        crate::safe_fs::inspect(&path)?;
     }
-    let log = options
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .map_err(error)?;
+    let mut log = log::Log::open(&target.dir, log::LIMIT).map_err(error)?;
+    log.start();
     let mut cmd = Command::new(plan.program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
-    let masked = !env.is_empty();
-    if masked {
-        cmd.stderr(Stdio::piped()).stdout(Stdio::piped());
-    } else {
-        cmd.stderr(log.try_clone().map_err(error)?)
-            .stdout(log.try_clone().map_err(error)?);
-    }
     let mut child = cmd
         .args(plan.args)
         .envs(&env)
         .current_dir(plan.cwd)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(error)?;
-    let readers = if masked {
-        redact(&mut child, log, &env)
-    } else {
-        Vec::new()
-    };
+    let readers = record(&mut child, log, &env);
     state.pid = Some(child.id());
     target.save(state)?;
     let startup = Duration::from_secs(plan.startup);
@@ -626,10 +611,13 @@ fn secrets(env: &Variables, min: usize) -> Vec<Vec<u8>> {
     secrets
 }
 
+// All output passes through the supervisor, which can then replace the log file between two
+// lines. A server that writes to the file itself would go on writing to the old one.
+//
 // Device environment values can be secrets. Values of 8 bytes or more are
 // replaced line by line before the output reaches server.log. The output is
 // masked one line at a time, so each line of a multi-line value counts by itself.
-fn redact(child: &mut Child, log: File, env: &Variables) -> Vec<JoinHandle<()>> {
+fn record(child: &mut Child, log: log::Log, env: &Variables) -> Vec<JoinHandle<()>> {
     let secrets = Arc::new(secrets(env, LOGGED_SECRET));
     let log = Arc::new(Mutex::new(log));
     let streams: [Box<dyn Read + Send>; 2] = [
@@ -643,7 +631,7 @@ fn redact(child: &mut Child, log: File, env: &Variables) -> Vec<JoinHandle<()>> 
             thread::spawn(move || {
                 copy_masked(stream, &secrets, |masked| {
                     if let Ok(mut log) = log.lock() {
-                        let _ = log.write_all(masked);
+                        log.write(masked);
                     }
                 })
             })
@@ -865,28 +853,32 @@ fn summarize(
     Ok(())
 }
 
-/// Lists projects with their named servers as an indented tree below each project.
-pub fn list(ports: bool) -> Result<()> {
+pub fn ports() -> Result<()> {
+    overview(&Catalog::load()?, true).map(drop)
+}
+
+/// Lists projects with their named servers as an indented tree below each project. Projects
+/// whose servers are all stopped are only counted, unless `all` is set.
+pub fn list(all: bool) -> Result<()> {
     let catalog = Catalog::load()?;
-    let states = overview(&catalog, ports)?;
-    if ports {
-        return Ok(());
-    }
+    let states = overview(&catalog, false)?;
     let named: Vec<_> = plan::named(&catalog, &config_dir()?)?
         .into_iter()
         .filter(|(_, project)| catalog.projects.contains_key(project))
         .collect();
-    let print = |prefix: &str, key: &str| {
-        let row = states.get(key).cloned().unwrap_or_default();
-        println!(
-            "{prefix}{key}\t{}\t{}\t{}\t{}",
-            row.phase,
+    let row = |key: &str| states.get(key).cloned().unwrap_or_default();
+    let cells = |prefix: &str, key: &str| {
+        let row = row(key);
+        [
+            format!("{prefix}{key}"),
+            row.phase.into(),
             row.pid.map_or_else(|| "-".into(), |p| p.to_string()),
             row.ports,
-            row.detail
-        );
+            row.detail,
+        ]
     };
-    println!("프로젝트\t상태\tPID\tTCP\t진단");
+    let mut rows = vec![["프로젝트", "상태", "PID", "TCP", "진단"].map(str::to_owned)];
+    let mut hidden = 0;
     for key in catalog
         .projects
         .keys()
@@ -894,20 +886,67 @@ pub fn list(ports: bool) -> Result<()> {
         .filter(|key| !named.iter().any(|(server, _)| server == *key))
         .collect::<BTreeSet<_>>()
     {
-        print("", key);
         let servers: Vec<_> = named.iter().filter(|(_, p)| p == key).collect();
+        // A failed server can leave its project summarized as stopped, so look at every row.
+        if !all
+            && servers
+                .iter()
+                .map(|(server, _)| server)
+                .chain([key])
+                .all(|name| row(name).phase == "stopped")
+        {
+            hidden += 1;
+            continue;
+        }
+        rows.push(cells("", key));
         for (i, (server, _)) in servers.iter().enumerate() {
-            print(
-                if i + 1 == servers.len() {
-                    "  └ "
-                } else {
-                    "  ├ "
-                },
-                server,
-            );
+            let last = i + 1 == servers.len();
+            rows.push(cells(if last { "  └ " } else { "  ├ " }, server));
+        }
+    }
+    let notice = if hidden > 0 {
+        Some(format!(
+            "서버가 모두 멈춘 프로젝트 {hidden}개를 숨겼습니다. 전체 보기: dev ps --all"
+        ))
+    } else if rows.len() == 1 {
+        Some("등록된 프로젝트가 없습니다. dev add로 등록하세요.".into())
+    } else {
+        None
+    };
+    if io::stdout().is_terminal() {
+        if rows.len() > 1 {
+            print!("{}", aligned(&rows));
+        }
+        if let Some(notice) = notice {
+            println!("{notice}");
+        }
+    } else {
+        // Scripts read this table, so its format stays and the notice goes elsewhere.
+        for row in rows {
+            println!("{}", row.join("\t"));
+        }
+        if let Some(notice) = notice {
+            eprintln!("{notice}");
         }
     }
     Ok(())
+}
+
+/// Pads all but the last column to its widest cell. Hangul takes two terminal columns.
+fn aligned<const N: usize>(rows: &[[String; N]]) -> String {
+    let widths: [usize; N] =
+        std::array::from_fn(|i| rows.iter().map(|row| row[i].width()).max().unwrap_or(0));
+    let mut text = String::new();
+    for row in rows {
+        let mut line = String::new();
+        for (cell, width) in row.iter().zip(widths) {
+            line.push_str(cell);
+            line.push_str(&" ".repeat(width - cell.width() + 2));
+        }
+        text.push_str(line.trim_end());
+        text.push('\n');
+    }
+    text
 }
 
 pub fn logs(name: Option<&str>, tail: usize, follow: bool) -> Result<()> {
@@ -929,8 +968,10 @@ pub fn logs(name: Option<&str>, tail: usize, follow: bool) -> Result<()> {
         return compose::logs(&name, &plan, &env, tail, follow);
     }
     let target = Target::new(&runtime, &name);
-    let path = target.dir.join("server.log");
-    let missing = crate::safe_fs::inspect(&path)?.is_none();
+    let mut missing = true;
+    for path in log::paths(&target.dir) {
+        missing &= crate::safe_fs::inspect(&path)?.is_none();
+    }
     if catalog.owner(&name) == Some(name.as_str()) {
         let mut servers = plan::project_servers(&catalog, &dir, &name)?;
         servers.retain(|server| *server != name);
@@ -944,37 +985,49 @@ pub fn logs(name: Option<&str>, tail: usize, follow: bool) -> Result<()> {
             )));
         }
     }
-    let mut log =
-        File::open(path).map_err(|e| Error::run(format!("{name}: 로그를 열 수 없습니다: {e}")))?;
-    // Scan backwards in fixed size blocks, then stream bytes (including partial lines).
-    let end = log.seek(SeekFrom::End(0)).map_err(error)?;
-    let mut offset = end;
-    let mut count = 0;
-    let mut block = [0u8; 8192];
-    'scan: while tail > 0 && offset > 0 {
-        let size = offset.min(block.len() as u64) as usize;
-        offset -= size as u64;
-        log.seek(SeekFrom::Start(offset)).map_err(error)?;
-        log.read_exact(&mut block[..size]).map_err(error)?;
-        for i in (0..size).rev() {
-            if block[i] == b'\n' && offset + i as u64 + 1 < end {
-                count += 1;
-                if count == tail {
-                    offset += i as u64 + 1;
-                    break 'scan;
-                }
-            }
-        }
-    }
-    log.seek(SeekFrom::Start(offset)).map_err(error)?;
     let mut out = io::stdout().lock();
-    loop {
-        io::copy(&mut log, &mut out).map_err(error)?;
-        out.flush().map_err(error)?;
-        if !follow || !target.held()? {
-            io::copy(&mut log, &mut out).map_err(error)?;
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(200));
+    log::show(&target.dir, tail, follow, &mut out, || {
+        target.held().map_err(|e| io::Error::other(e.message))
+    })
+    .map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => Error::run(format!("{name}: 저장된 로그가 없습니다.")),
+        _ => Error::run(format!("{name}: 로그를 표시할 수 없습니다: {e}")),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_stay_masked_across_log_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut log = log::Log::open(temp.path(), 1000).unwrap();
+        let secret = b"fixture-secret-value".to_vec();
+        let line = |i: usize, value: &str| format!("{i:03} {}{value}\n", ".".repeat(i % 23));
+        let input: String = (0..300).map(|i| line(i, "fixture-secret-value")).collect();
+        copy_masked(input.as_bytes(), &[secret], |l| log.write(l));
+        let files = log::paths(temp.path()).map(|p| fs::read_to_string(p).unwrap());
+        let kept = files.concat();
+        let count = kept.lines().count();
+        let expected: String = (300 - count..300).map(|i| line(i, "********")).collect();
+        assert_eq!(kept, expected);
+        assert!(files.iter().all(|f| !f.is_empty()));
+    }
+
+    #[test]
+    fn columns_align_with_hangul_names() {
+        let rows = [
+            ["프로젝트", "상태", "진단"],
+            ["한글 앱", "running", ""],
+            ["  └ a-long-server", "failed", "서버 종료"],
+        ]
+        .map(|row| row.map(str::to_owned));
+        assert_eq!(
+            aligned(&rows),
+            "프로젝트           상태     진단\n\
+             한글 앱            running\n\
+             \x20 └ a-long-server  failed   서버 종료\n"
+        );
     }
 }
