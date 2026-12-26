@@ -82,7 +82,7 @@ impl Fixture {
         path
     }
     fn id(&self) -> String {
-        self.run(&["backup", "create", "--apply"], true);
+        self.run(&["backup", "create"], true);
         self.run(&["backup", "list"], true).trim().into()
     }
 }
@@ -138,18 +138,45 @@ fn clean_only_moves_confirmed_ignored_artifacts() {
     );
     assert_eq!(disk["projects"][0]["name"], "app");
     assert_eq!(disk["partial"], false);
-    for args in [&["clean"][..], &["clean", "별칭", "--dry-run"]] {
-        assert!(f.run(args, true).contains("Cargo"));
+    let size = fs::metadata(&moved).unwrap().len();
+    for args in [
+        &["clean", "--dry-run"][..],
+        &["clean", "--all", "--dry-run"],
+        &["clean", "별칭", "--dry-run"],
+    ] {
+        let plan = f.run(args, true);
+        assert!(
+            plan.contains("Cargo") && plan.contains(&format!("[dry-run] 파일 1개 {size} B")),
+            "{plan}"
+        );
         assert!(moved.exists());
     }
-    f.run(&["clean", "--apply"], false);
+    for args in [&["clean"][..], &["clean"], &["clean", "--dependencies"]] {
+        let refused = f.run(args, false);
+        assert!(
+            refused.contains("이름") && refused.contains("--all") && refused.contains("--dry-run"),
+            "{refused}"
+        );
+        assert!(moved.exists() && dep.exists());
+    }
+    assert!(!f.cfg.join("runtime").exists() && !f.cfg.join(".dev-cli.lock").exists());
     let runtime = f.cfg.join("runtime/p-617070");
     fs::create_dir_all(&runtime).unwrap();
     fs::write(runtime.join("state.json"), "invalid").unwrap();
-    f.run(&["clean", "별칭", "--apply"], true);
+    let blocked = f.run(&["clean", "별칭"], true);
+    assert!(
+        blocked.contains("서버 상태 기록")
+            && blocked.contains("파일 0개 0 B를 복구 폴더로 옮겼습니다"),
+        "{blocked}"
+    );
     assert!(moved.exists());
     fs::remove_file(runtime.join("state.json")).unwrap();
-    f.run(&["clean", "별칭", "--apply"], true);
+    let done = f.run(&["clean", "별칭"], true);
+    assert!(
+        done.contains(&format!("파일 1개 {size} B를 복구 폴더로 옮겼습니다"))
+            && !done.contains("dry-run"),
+        "{done}"
+    );
     assert!(!moved.exists() && kept.exists() && unknown.exists() && dep.exists());
     let dest = fs::read_dir(&f.repo)
         .unwrap()
@@ -166,9 +193,9 @@ fn clean_only_moves_confirmed_ignored_artifacts() {
         fs::read(dest.join(moved.strip_prefix(&f.repo).unwrap())).unwrap(),
         b"!<arch>\nignored"
     );
-    f.run(&["clean", "--all", "--dependencies", "--apply"], true);
+    f.run(&["clean", "--all", "--dependencies"], true);
     assert!(!dep.exists() && user.exists());
-    f.run(&["clean", "--all", "--apply"], true);
+    f.run(&["clean", "--all"], true);
 }
 #[test]
 fn disk_protects_links_and_counts_hard_links_once() {
@@ -182,10 +209,10 @@ fn disk_protects_links_and_counts_hard_links_once() {
     let disk: Value = serde_json::from_str(&f.run(&["disk", "--json"], true)).unwrap();
     assert_eq!(disk["total_bytes"], 7);
     assert_eq!(disk["partial"], true);
-    f.run(&["clean", "--all", "--apply"], true);
+    f.run(&["clean", "--all"], true);
     assert_eq!(fs::read(outside.join("keep")).unwrap(), b"xx");
     link(&outside, &f.cfg.join("backups"));
-    f.run(&["backup", "create", "--apply"], false);
+    f.run(&["backup", "create"], false);
     assert_eq!(fs::read_dir(outside).unwrap().count(), 1);
 }
 #[test]
@@ -195,11 +222,18 @@ fn snapshot_preserves_existing_files_and_rejects_damage() {
         fs::write(f.cfg.join(name), "SECRET_PAYLOAD").unwrap();
     }
     fs::write(f.cfg.join("workspaces.toml"), "group=['app']").unwrap();
-    f.run(&["backup", "create"], true);
-    assert!(!f.cfg.join("backups").exists());
-    f.run(&["backup", "create", "--include-servers", "--apply"], false);
+    assert!(
+        f.run(&["backup", "create", "--dry-run"], true)
+            .contains("[dry-run] 저장 local.toml, projects.toml, workspaces.toml")
+    );
+    assert!(!f.cfg.join("backups").exists() && !f.cfg.join(".dev-cli.lock").exists());
+    f.run(&["backup", "create", "--include-servers"], false);
     let id = f.id();
     assert_eq!(id.len(), 64);
+    assert!(
+        f.run(&["backup", "create"], true)
+            .contains("같은 스냅샷 유지")
+    );
     assert_eq!(f.id(), id);
     let path = f.cfg.join("backups").join(format!("{id}.json"));
     let data = fs::read_to_string(&path).unwrap();
@@ -208,28 +242,35 @@ fn snapshot_preserves_existing_files_and_rejects_damage() {
     f.run(&["backup", "verify", &id], true);
     let original = fs::read(f.cfg.join("projects.toml")).unwrap();
     fs::remove_file(f.cfg.join("workspaces.toml")).unwrap();
-    f.run(&["backup", "restore", &id], true);
+    assert!(
+        f.run(&["backup", "restore", &id, "--dry-run"], true)
+            .contains("[dry-run] 복원")
+    );
     assert!(!f.cfg.join("workspaces.toml").exists());
     let local = fs::read(f.cfg.join("local.toml")).unwrap();
     fs::write(f.cfg.join("local.toml"), "changed").unwrap();
-    f.run(&["backup", "restore", &id, "--apply"], false);
+    assert!(!f.run(&["backup", "restore", &id], false).contains("복원"));
     assert!(!f.cfg.join("workspaces.toml").exists());
     assert_eq!(fs::read(f.cfg.join("local.toml")).unwrap(), b"changed");
     fs::write(f.cfg.join("local.toml"), local).unwrap();
-    f.run(&["backup", "restore", &id, "--apply"], true);
-    f.run(&["backup", "restore", &id, "--apply"], true);
+    let restored = f.run(&["backup", "restore", &id], true);
+    assert!(
+        restored.contains("복원") && !restored.contains("dry-run"),
+        "{restored}"
+    );
+    f.run(&["backup", "restore", &id], true);
     assert_eq!(fs::read(f.cfg.join("projects.toml")).unwrap(), original);
     assert!(f.cfg.join("workspaces.toml").exists());
     f.run(&["backup", "verify", "../env.toml"], false);
     fs::write(path, "{}").unwrap();
     f.run(&["backup", "verify", &id], false);
-    f.run(&["backup", "restore", &id, "--apply"], false);
+    f.run(&["backup", "restore", &id], false);
     fs::write(
         f.cfg.join("servers.toml"),
         "[servers.app]\nprogram='npm'\nargs=['run','dev']\n",
     )
     .unwrap();
-    f.run(&["backup", "create", "--include-servers", "--apply"], true);
+    f.run(&["backup", "create", "--include-servers"], true);
 }
 
 #[test]
@@ -266,10 +307,7 @@ fn overlapping_catalog_missing_projects_and_outside_override() {
     assert_eq!(result["partial"], true);
     assert_eq!(result["total_bytes"], 28);
     assert_eq!(result["projects"][0]["name"], "outside");
-    assert!(
-        f.run(&["clean", "outside", "--apply"], true)
-            .contains("경계 보호")
-    );
+    assert!(f.run(&["clean", "outside"], true).contains("경계 보호"));
     assert!(inner.exists() && foreign.exists());
 }
 

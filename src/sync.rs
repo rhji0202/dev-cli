@@ -2,7 +2,7 @@ use crate::{
     Error, Result,
     catalog::{self, Catalog, Kind, Local, Project, Projects},
     cli::RestoreOptions,
-    doctor, edit, remote, safe_fs,
+    doctor, edit, remote, restore, safe_fs,
     storage::{self, Snapshot},
 };
 use std::{
@@ -274,12 +274,16 @@ pub fn bootstrap(
     };
     let after = Snapshot { shared, local };
     let catalog = Catalog::parse(&dir, &after)?;
-    before.save(&dir, after, options.mode.apply)?;
+    if before.local.is_none() {
+        // A saved root is kept on the next run, so reject an unusable one before saving.
+        restore::ensure_root(&catalog, false)?;
+    }
+    before.save(&dir, after, !options.mode.dry_run)?;
     doctor::restore_report(
         &catalog,
         None,
         options.mirror_dir.as_deref(),
-        options.mode.apply,
+        !options.mode.dry_run,
         false,
     )
 }

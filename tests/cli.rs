@@ -577,9 +577,18 @@ fn interrupted_mutation_readonly_failure_and_concurrent_writers() {
     .unwrap();
     f.run(&["list"], 1);
     f.run(&["remove", "keep", "--dry-run"], 1);
-    assert!(journal.exists());
-    f.run(&["recover", "--apply"], 0);
+    let interrupted = (config_pair(&f), fs::read(&journal).unwrap());
+    for (args, code) in [
+        (&["recover", "--dry-run"][..], 0),
+        (&["recover", "--backup", "wrong"], 2),
+    ] {
+        f.run(args, code);
+        assert_eq!((config_pair(&f), fs::read(&journal).unwrap()), interrupted);
+    }
+    assert!(f.run(&["recover"], 0).contains("중단된 설정 저장 복구"));
     assert_eq!(config_pair(&f), before);
+    assert!(!journal.exists());
+    assert!(f.run(&["recover"], 0).contains("저장이 없습니다"));
     f.run(&["remove", "keep"], 0);
     assert!(!journal.exists());
     let outside = f._temp.path().join("external.code-workspace");
@@ -618,11 +627,7 @@ fn linked_config_parent_cannot_read_or_modify_private_files() {
         "[widget]\nVALUE='private-fixture'\n",
     )
     .unwrap();
-    for args in [
-        &["list"][..],
-        &["env", "list", "widget"],
-        &["recover", "--apply"],
-    ] {
+    for args in [&["list"][..], &["env", "list", "widget"], &["recover"]] {
         let output = f
             .cmd()
             .env("DEV_CONFIG_DIR", &link)
@@ -638,13 +643,19 @@ fn linked_config_parent_cannot_read_or_modify_private_files() {
 #[test]
 fn recover_verified_backup_keeps_valid_file_and_damaged_original() {
     let f = Fixture::new();
-    f.run(&["backup", "create", "--apply"], 0);
+    f.run(&["backup", "create"], 0);
     let id = f.run(&["backup", "list"], 0);
     let config = config_pair(&f);
     let secret = "broken-secret = [";
     fs::write(f.config.join("local.toml"), secret).unwrap();
-    let out = f.run(&["recover", "--backup", id.trim(), "--apply"], 0);
-    assert!(!out.contains(secret));
+    let files = || fs::read_dir(&f.config).unwrap().count();
+    let count = files();
+    let plan = f.run(&["recover", "--backup", id.trim(), "--dry-run"], 0);
+    assert!(plan.contains("[dry-run] 복원 local.toml"), "{plan}");
+    assert_eq!(config_pair(&f).1, secret);
+    assert_eq!(files(), count);
+    let out = f.run(&["recover", "--backup", id.trim()], 0);
+    assert!(out.contains("복원 local.toml") && !out.contains(secret) && !out.contains("dry-run"));
     f.run(&["list"], 0);
     assert_eq!(config_pair(&f).0, config.0);
     assert!(
@@ -802,6 +813,51 @@ fn removed_commands_run_nothing() {
             "workspace",
         ]
     );
+}
+
+// Scripts written for earlier versions pass --apply. It is accepted but no longer shown.
+#[test]
+fn apply_is_accepted_without_effect_and_hidden() {
+    let f = Fixture::new();
+    let state = || (config_pair(&f), fs::read_dir(&f.config).unwrap().count());
+    let before = state();
+    let id = "0".repeat(64);
+    let commands = [
+        &["clone"][..],
+        &["bootstrap"],
+        &["doctor", "--fix"],
+        &["clean", "--all"],
+        &["recover"],
+        &["backup", "create"],
+        &["backup", "restore", &id],
+    ];
+    for command in commands {
+        let help = f.run(&[command, &["--help"]].concat(), 0);
+        assert!(
+            help.contains("--dry-run") && !help.contains("--apply"),
+            "{help}"
+        );
+        f.run(&[command, &["--apply", "--dry-run"]].concat(), 2);
+    }
+    for args in [&["doctor", "--apply"][..], &["doctor", "--dry-run"]] {
+        f.run(args, 2);
+    }
+    assert_eq!(state(), before);
+    for shell in ["zsh", "powershell"] {
+        assert!(
+            !f.run(&["completion", shell], 0).contains("--apply"),
+            "{shell}"
+        );
+    }
+    // Everything except the snapshot that does not exist runs the same with the flag.
+    for command in &commands[..6] {
+        let plain = f.run(command, 0);
+        assert_eq!(
+            f.run(&[command, &["--apply"][..]].concat(), 0),
+            plain.replace("저장 완료", "같은 스냅샷 유지")
+        );
+    }
+    assert_eq!(fs::read_dir(f.config.join("backups")).unwrap().count(), 1);
 }
 
 // The installed launcher runs the program as app-<hash>, which users never type.

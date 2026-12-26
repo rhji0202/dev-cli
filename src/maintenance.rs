@@ -607,10 +607,8 @@ fn scan(
     row
 }
 
-fn quarantine(cat: &Catalog, row: &Project, deps: bool, runtime: &Path) -> Result<()> {
-    if row.candidates.is_empty() {
-        return Ok(());
-    }
+fn quarantine(cat: &Catalog, row: &Project, deps: bool, runtime: &Path) -> Result<(usize, u64)> {
+    let mut moved = (0, 0);
     let mut recovery = None;
     for item in &row.candidates {
         let check = || -> Result<()> {
@@ -653,8 +651,10 @@ fn quarantine(cat: &Catalog, row: &Project, deps: bool, runtime: &Path) -> Resul
         safe_fs::inspect(&dest)?;
         safe_fs::move_new(&item.path, &dest)?;
         println!("이동 {} -> {}", item.path.display(), dest.display());
+        moved.0 += 1;
+        moved.1 += item.bytes;
     }
-    Ok(())
+    Ok(moved)
 }
 pub fn run(name: Option<String>, clean: bool, apply: bool, deps: bool, json: bool) -> Result<()> {
     let dir = catalog::config_dir()?;
@@ -698,6 +698,7 @@ pub fn run(name: Option<String>, clean: bool, apply: bool, deps: bool, json: boo
         );
         return Ok(());
     }
+    let (mut files, mut bytes) = (0, 0);
     for p in &report.projects {
         println!(
             "{}  {} B  정리 가능 {} B  {}",
@@ -720,12 +721,22 @@ pub fn run(name: Option<String>, clean: bool, apply: bool, deps: bool, json: boo
             println!("  건너뜀 {s}");
         }
         if apply {
-            quarantine(&cat, p, deps, &runtime)?
+            let moved = quarantine(&cat, p, deps, &runtime)?;
+            files += moved.0;
+            bytes += moved.1;
+        } else {
+            files += p.candidates.len();
+            bytes += p.cleanable_bytes;
         }
     }
     println!(
         "합계 {} B  정리 가능 {} B",
         report.total_bytes, report.cleanable_bytes
     );
+    if apply {
+        println!("파일 {files}개 {bytes} B를 복구 폴더로 옮겼습니다.");
+    } else if clean {
+        println!("[dry-run] 파일 {files}개 {bytes} B를 복구 폴더로 옮깁니다.");
+    }
     Ok(())
 }

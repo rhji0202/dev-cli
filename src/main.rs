@@ -53,17 +53,17 @@ fn run(command: Commands) -> Result<u8> {
             dependencies,
             mode,
         } => {
-            if mode.apply && name.is_none() && !all {
+            if !mode.dry_run && name.is_none() && !all {
                 return Err(Error::config(
-                    "clean --apply에는 프로젝트 이름 또는 --all이 필요합니다.",
+                    "정리할 프로젝트 이름 또는 --all을 지정하세요. 변경 없이 확인하려면 --dry-run을 사용하세요.",
                 ));
             }
-            maintenance::run(name, true, mode.apply, dependencies, false)?;
+            maintenance::run(name, true, !mode.dry_run, dependencies, false)?;
         }
         Commands::Update { action } => {
             dev_cli::update::standalone(action).map_err(|e| Error::run(format!("{e:#}")))?
         }
-        Commands::Recover { backup, mode } => backup::recover(backup.as_deref(), mode.apply)?,
+        Commands::Recover { backup, mode } => backup::recover(backup.as_deref(), !mode.dry_run)?,
         Commands::Backup { command } => backup::run(command)?,
         Commands::Dashboard { once } => server::dashboard::run(once)?,
         Commands::Config { name, command } => server::config(name, command)?,
@@ -86,10 +86,10 @@ fn run(command: Commands) -> Result<u8> {
             name,
             json,
             fix,
-            apply,
+            dry_run,
             mirror_dir,
             ..
-        } => return doctor::run(name.as_deref(), json, fix, apply, mirror_dir.as_deref()),
+        } => return doctor::run(name.as_deref(), json, fix, !dry_run, mirror_dir.as_deref()),
         Commands::Clone { name, options } => {
             return restore::clone_projects(name.as_deref(), &options);
         }
