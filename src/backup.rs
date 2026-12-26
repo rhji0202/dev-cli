@@ -221,16 +221,25 @@ fn load(dir: &Path, id: &str) -> Result<Archive> {
 pub fn recover(id: Option<&str>, apply: bool) -> Result<()> {
     let dir = catalog::config_dir()?;
     safe_fs::config(&dir)?;
+    // Check the snapshot before finishing an interrupted save.
+    let archive = id.map(|id| load(&dir.join("backups"), id)).transpose()?;
+    let interrupted = safe_fs::inspect(&dir.join(".dev-cli-transaction.json"))?.is_some();
     let _lock = apply.then(|| storage::writer(&dir)).transpose()?;
-    let Some(id) = id else {
-        println!("{} 트랜잭션 복구", if apply { "완료" } else { "미리보기" });
+    let tag = if apply { "" } else { "[dry-run] " };
+    if interrupted {
+        println!("{tag}중단된 설정 저장 복구");
+    }
+    let Some(archive) = archive else {
+        if !interrupted {
+            println!("{tag}중단된 설정 저장이 없습니다.");
+        }
         return Ok(());
     };
-    let archive = load(&dir.join("backups"), id)?;
     let before = storage::Snapshot::read(&dir)?;
-    let repair = |key: &str, broken: bool, text: &String| {
+    let mut repaired = Vec::new();
+    let mut repair = |key: &'static str, broken: bool, text: &String| {
         if broken {
-            println!("복원 {key}");
+            repaired.push(key);
             archive.files[key].clone()
         } else {
             text.clone()
@@ -263,6 +272,12 @@ pub fn recover(id: Option<&str>, apply: bool) -> Result<()> {
             }
         }
         storage::save(&dir, before, after)?;
+    }
+    for key in &repaired {
+        println!("{tag}복원 {key}");
+    }
+    if repaired.is_empty() {
+        println!("{tag}손상된 카탈로그 파일이 없습니다.");
     }
     Ok(())
 }
@@ -305,7 +320,7 @@ pub fn run(cmd: Backup) -> Result<()> {
             include_servers,
         } => {
             safe_fs::config(&dir)?;
-            let _lock = mode.apply.then(|| storage::writer(&dir)).transpose()?;
+            let _lock = (!mode.dry_run).then(|| storage::writer(&dir)).transpose()?;
             let mut archive = Archive {
                 version: 1,
                 files: Files::new(),
@@ -326,31 +341,30 @@ pub fn run(cmd: Backup) -> Result<()> {
             }
             let id = digest(data.as_bytes())?;
             let path = backups.join(format!("{id}.json"));
+            let status = if mode.dry_run {
+                "[dry-run] 저장"
+            } else if safe_fs::inspect(&path)?.is_some() {
+                load(&backups, &id)?;
+                "같은 스냅샷 유지"
+            } else {
+                safe_fs::create_file(&path, &data)?;
+                "저장 완료"
+            };
             println!(
-                "{} -> {}",
+                "{status} {} -> {}",
                 archive.files.keys().cloned().collect::<Vec<_>>().join(", "),
                 path.display()
             );
-            if mode.apply {
-                if safe_fs::inspect(&path)?.is_some() {
-                    load(&backups, &id)?;
-                } else {
-                    safe_fs::create_file(&path, &data)?;
-                }
-            }
         }
         Backup::Restore { id, mode } => {
             let archive = load(&backups, &id)?;
             safe_fs::config(&dir)?;
-            let _lock = mode.apply.then(|| storage::writer(&dir)).transpose()?;
+            let _lock = (!mode.dry_run).then(|| storage::writer(&dir)).transpose()?;
             let mut missing = Vec::new();
             let mut conflicts = false;
             for (key, text) in &archive.files {
                 match read(&dir, key)? {
-                    None => {
-                        println!("복원 {}", dir.join(key).display());
-                        missing.push((key.as_str(), text.as_str()));
-                    }
+                    None => missing.push((key.as_str(), text.as_str())),
                     Some(old) => {
                         let mut existing = Archive {
                             version: 1,
@@ -371,17 +385,21 @@ pub fn run(cmd: Backup) -> Result<()> {
                     "기존 설정을 보존했습니다. 충돌 파일을 별도로 보관한 뒤 다시 실행하세요.",
                 ));
             }
-            if mode.apply {
-                install_missing(&dir, missing)?;
+            if !mode.dry_run {
+                install_missing(&dir, &missing)?;
+            }
+            let tag = if mode.dry_run { "[dry-run] " } else { "" };
+            for (key, _) in missing {
+                println!("{tag}복원 {}", dir.join(key).display());
             }
         }
     }
     Ok(())
 }
 
-fn install_missing(dir: &Path, missing: Vec<(&str, &str)>) -> Result<()> {
+fn install_missing(dir: &Path, missing: &[(&str, &str)]) -> Result<()> {
     let mut created: Vec<(&str, &str)> = Vec::new();
-    for (key, text) in missing {
+    for &(key, text) in missing {
         if let Err(e) = safe_fs::create_file(&dir.join(key), text) {
             for (k, v) in created.into_iter().rev() {
                 if read(dir, k)?.as_deref() != Some(v) {
@@ -418,7 +436,7 @@ mod tests {
         assert!(
             install_missing(
                 &dir,
-                vec![("local.toml", "first"), ("projects.toml", "second")]
+                &[("local.toml", "first"), ("projects.toml", "second")]
             )
             .is_err()
         );

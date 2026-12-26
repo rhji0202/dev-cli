@@ -57,7 +57,14 @@ pub fn run(shell: Shell) -> Result<()> {
     let mut out = io::stdout().lock();
     match shell {
         Shell::Zsh => {
-            clap_complete::generate(clap_complete::Shell::Zsh, &mut command, "dev", &mut out)
+            let mut script = Vec::new();
+            clap_complete::generate(clap_complete::Shell::Zsh, &mut command, "dev", &mut script);
+            // clap_complete also writes hidden options, one per line.
+            for line in script.split_inclusive(|b| *b == b'\n') {
+                if !line.windows(8).any(|w| w == b"--apply[") {
+                    out.write_all(line).map_err(error)?;
+                }
+            }
         }
         Shell::Powershell => {
             command.build();

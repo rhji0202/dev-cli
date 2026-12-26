@@ -19,10 +19,10 @@ pub struct Cli {
 
 #[derive(clap::Args)]
 pub struct Mode {
-    /// 계획을 실제 적용합니다
-    #[arg(long, conflicts_with = "dry_run")]
-    pub apply: bool,
-    /// 변경 없이 계획만 표시합니다 (기본값)
+    // Commands needed --apply before 4.0. It is still accepted and has no effect.
+    #[arg(long = "apply", hide = true, conflicts_with = "dry_run")]
+    _apply: bool,
+    /// 변경 없이 계획만 표시합니다
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -38,7 +38,7 @@ pub struct RestoreOptions {
 
 #[derive(Subcommand)]
 pub enum Backup {
-    /// 설정 스냅샷 저장을 미리 보거나 적용합니다
+    /// 설정 스냅샷을 저장합니다
     Create {
         /// 제한된 npm 계열 실행 설정도 포함합니다
         #[arg(long)]
@@ -87,10 +87,10 @@ pub enum Commands {
     },
     /// 확인된 산출물을 복구 폴더로 이동합니다
     Clean {
-        /// 프로젝트 이름 또는 별칭 (생략하면 전체)
+        /// 프로젝트 이름 또는 별칭 (생략하면 --all 또는 --dry-run 필요)
         #[arg(conflicts_with = "all")]
         name: Option<String>,
-        /// 등록한 모든 프로젝트를 정리합니다 (--apply에서 이름을 생략할 때 필요)
+        /// 등록한 모든 프로젝트를 정리합니다 (이름을 생략하고 실행할 때 필요)
         #[arg(long)]
         all: bool,
         /// 원본을 확인할 수 있는 의존성 복사본도 포함합니다
@@ -226,20 +226,24 @@ pub enum Commands {
         #[command(flatten)]
         options: RestoreOptions,
     },
-    /// 공통 도구와 등록 대상을 점검하고 선택적으로 복구합니다
+    /// 공통 도구와 등록 대상을 점검하고 --fix로 복구합니다
     Doctor {
         /// 프로젝트 이름 또는 별칭 (생략하면 전체)
         name: Option<String>,
         /// 결과를 JSON으로 출력합니다
         #[arg(long)]
         json: bool,
-        /// 개발 루트 생성, 빠진 복제 주소(remote) 추가, 누락된 저장소 복제 계획을 표시합니다
+        /// 개발 루트를 만들고 빠진 복제 주소(remote)를 추가하고 누락된 저장소를 복제합니다
         #[arg(long)]
         fix: bool,
-        /// --fix 계획을 실제 적용합니다
-        #[arg(long, requires = "fix", conflicts_with = "dry_run")]
-        apply: bool,
-        /// 변경 없이 --fix 계획만 표시합니다 (기본값)
+        #[arg(
+            long = "apply",
+            hide = true,
+            requires = "fix",
+            conflicts_with = "dry_run"
+        )]
+        _apply: bool,
+        /// 변경 없이 --fix 계획만 표시합니다
         #[arg(long, requires = "fix")]
         dry_run: bool,
         /// HTTPS 대신 지정한 로컬 미러에서 복제합니다

@@ -358,7 +358,7 @@ fn named_servers_share_a_project() {
     );
     set_variable(&f, "web-api", FLAG, &port);
     f.run(&["workspace", "create", "both", "ta", "web-api"], true);
-    f.run(&["backup", "create", "--apply"], true);
+    f.run(&["backup", "create"], true);
     f.run(&["workspace", "up", "both"], true);
     assert!(probe(f.port).is_some() && probe(other).is_some());
     let ps = f.run(&["ps"], true);

@@ -143,10 +143,11 @@ fn two_computers_bootstrap_from_shared_list_and_repair() {
         s(&mirror),
     ];
     // Preview diagnoses the current, still absent root.
+    boot.push("--dry-run");
     let plan = next.run(&boot, 1);
     assert!(plan.contains("planned") && plan.contains("widget"));
     assert!(!next.config.exists() && !next.root.exists());
-    boot.push("--apply");
+    boot.pop();
     let done = next.run(&boot, 0);
     assert!(done.contains("workspace.file"));
     let clone = next.root.join("src/widget");
@@ -156,7 +157,7 @@ fn two_computers_bootstrap_from_shared_list_and_repair() {
     let cfg = next.config_text();
     fs::write(clone.join("data"), "user edits").unwrap();
     assert!(
-        next.run(&["clone", "WD", "--mirror-dir", s(&mirror), "--apply"], 0)
+        next.run(&["clone", "WD", "--mirror-dir", s(&mirror)], 0)
             .contains("skipped")
     );
     assert!(next.run(&boot, 0).contains("skipped"));
@@ -175,7 +176,9 @@ fn two_computers_bootstrap_from_shared_list_and_repair() {
         "--mirror-dir",
         s(&mirror),
     ];
-    let r: Value = serde_json::from_str(&third.run(&args, 1)).unwrap();
+    let mut plan = args.to_vec();
+    plan.push("--dry-run");
+    let r: Value = serde_json::from_str(&third.run(&plan, 1)).unwrap();
     assert!(
         r["actions"]
             .as_array()
@@ -184,9 +187,7 @@ fn two_computers_bootstrap_from_shared_list_and_repair() {
             .all(|a| a["status"] == "planned")
     );
     assert!(!third.root.exists());
-    let mut apply = args.to_vec();
-    apply.push("--apply");
-    let r: Value = serde_json::from_str(&third.run(&apply, 0)).unwrap();
+    let r: Value = serde_json::from_str(&third.run(&args, 0)).unwrap();
     assert_eq!(r["summary"]["error"], 0);
     assert!(
         r["actions"]
@@ -195,7 +196,7 @@ fn two_computers_bootstrap_from_shared_list_and_repair() {
             .iter()
             .all(|a| a["status"] == "applied")
     );
-    let r: Value = serde_json::from_str(&third.run(&apply, 0)).unwrap();
+    let r: Value = serde_json::from_str(&third.run(&args, 0)).unwrap();
     assert!(
         r["actions"]
             .as_array()
@@ -269,7 +270,7 @@ fn registered_origins_restore_on_another_computer() {
         old.config_text().0
     );
     old.set(&shared);
-    let plan = old.run(&["doctor", "--fix"], 0);
+    let plan = old.run(&["doctor", "--fix", "--dry-run"], 0);
     assert!(
         plan.contains(&format!(
             "[planned] legacy  복제 정보 추가 {}",
@@ -279,11 +280,10 @@ fn registered_origins_restore_on_another_computer() {
         "{plan}"
     );
     assert_eq!(old.config_text().0, shared);
-    old.run(&["doctor", "legacy", "--fix", "--apply"], 0);
+    old.run(&["doctor", "legacy", "--fix"], 0);
     let one = old.config_text().0;
     assert_eq!(one.matches(&url("legacy")).count(), 1);
-    let report: Value =
-        serde_json::from_str(&old.run(&["doctor", "--fix", "--apply", "--json"], 0)).unwrap();
+    let report: Value = serde_json::from_str(&old.run(&["doctor", "--fix", "--json"], 0)).unwrap();
     assert!(
         report["actions"]
             .as_array()
@@ -298,7 +298,7 @@ fn registered_origins_restore_on_another_computer() {
         filled.contains("https://host.example/team/kept.git") && !filled.contains(&url("kept"))
     );
     assert!(!filled.contains("secret-sentinel") && !filled.contains("user"));
-    old.run(&["doctor", "--fix", "--apply"], 0);
+    old.run(&["doctor", "--fix"], 0);
     assert_eq!(old.config_text().0, filled);
 
     old.run(&["remove", "kept"], 0);
@@ -317,7 +317,6 @@ fn registered_origins_restore_on_another_computer() {
             s(&list),
             "--mirror-dir",
             s(&mirror),
-            "--apply",
         ],
         1,
     );
@@ -398,13 +397,13 @@ fn https_clone_uses_only_the_credential_settings_of_the_user() {
             code,
         )
     };
-    run(&["clone", "widget"], 0);
+    run(&["clone", "widget", "--dry-run"], 0);
     assert!(
         !bin.join("filled").exists(),
         "preview must not authenticate"
     );
 
-    let failed = run(&["clone", "widget", "--apply"], 1);
+    let failed = run(&["clone", "widget"], 1);
     assert!(
         failed.contains("github.com 인증") && failed.contains(&format!("git ls-remote {URL}")),
         "{failed}"
@@ -430,7 +429,7 @@ fn https_clone_uses_only_the_credential_settings_of_the_user() {
     }
 
     fs::write(bin.join("source"), s(&source)).unwrap();
-    run(&["clone", "widget", "--apply"], 0);
+    run(&["clone", "widget"], 0);
     let clone = pc.root.join("widget");
     assert_eq!(read(&clone.join("data")), "private");
     assert!(!read(&clone.join(".git/config")).contains("secret-sentinel"));
@@ -456,10 +455,9 @@ fn conflict_rejection_and_incremental_bootstrap_merge() {
         fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q"]);
     }
-    let merge = ["bootstrap", "--from", s(&file)];
-    pc.run(&merge, 0);
+    pc.run(&["bootstrap", "--from", s(&file), "--dry-run"], 0);
     assert_eq!(pc.config_text(), before);
-    let apply = ["bootstrap", "--from", s(&file), "--apply"];
+    let apply = ["bootstrap", "--from", s(&file)];
     pc.run(&apply, 0);
     let merged = pc.config_text();
     assert!(merged.0.starts_with(shared) && merged.0.contains(URL));
@@ -496,7 +494,7 @@ fn failed_clone_is_retryable_and_existing_paths_survive() {
     let mirror = base.join("mirror");
     let src = mirror.join("github.com/example/widget.git");
     fs::create_dir_all(&src).unwrap();
-    let msg = pc.run(&["clone", "--mirror-dir", s(&mirror), "--apply"], 1);
+    let msg = pc.run(&["clone", "--mirror-dir", s(&mirror)], 1);
     assert!(
         msg.contains("[failed] existing")
             && msg.contains("[failed] missing")
@@ -505,15 +503,9 @@ fn failed_clone_is_retryable_and_existing_paths_survive() {
     assert!(!pc.root.join("new/r").exists());
     assert_eq!(read(&occupied.join("note")), "preserve");
     git(&src, &["init", "--bare", "-q"]);
-    pc.run(
-        &["clone", "missing", "--mirror-dir", s(&mirror), "--apply"],
-        0,
-    );
+    pc.run(&["clone", "missing", "--mirror-dir", s(&mirror)], 0);
     assert!(pc.root.join("new/r/.git").is_dir());
-    pc.run(
-        &["clone", "missing", "--mirror-dir", s(&mirror), "--apply"],
-        0,
-    );
+    pc.run(&["clone", "missing", "--mirror-dir", s(&mirror)], 0);
     assert_eq!(fs::read_dir(pc.root.join("new")).unwrap().count(), 1);
 }
 
@@ -541,7 +533,7 @@ fn writes_refuse_linked_paths_and_external_overrides() {
     pc.set(&format!(
         "version=1\n[projects.bad]\nkind='repo'\npath='link/target'\nremote='{URL}'\n"
     ));
-    let args = ["clone", "--mirror-dir", s(&outside), "--apply"];
+    let args = ["clone", "--mirror-dir", s(&outside)];
     assert!(pc.run(&args, 1).contains("연결 경로"));
     let local = pc.config_text().1;
     fs::write(
@@ -557,13 +549,32 @@ fn writes_refuse_linked_paths_and_external_overrides() {
     let remote = base.join("bundle.toml");
     fs::write(&remote, "version=1\n").unwrap();
     checked(
-        pc.cmd(&["bootstrap", "--from", s(&remote), "--apply"])
+        pc.cmd(&["bootstrap", "--from", s(&remote)])
             .env("DEV_CONFIG_DIR", link.join("cfg"))
             .output()
             .unwrap(),
         1,
     );
     assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+}
+
+#[test]
+fn bootstrap_rejects_an_unusable_root_before_saving_it() {
+    let (_tmp, base) = temp();
+    let pc = Pc::new(&base, "root");
+    let repo = base.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    let bad = repo.join("dev");
+    for args in [
+        &["bootstrap", "--root", s(&bad), "--dry-run"][..],
+        &["bootstrap", "--root", s(&bad)],
+    ] {
+        assert!(pc.run(args, 1).contains("기존 저장소 내부"));
+        assert!(!pc.config.exists() && !bad.exists());
+    }
+    pc.run(&["bootstrap", "--root", s(&pc.root), "--editor", "git"], 0);
+    assert!(pc.root.is_dir() && pc.config_text().1.contains("root-root"));
 }
 
 #[test]
@@ -575,8 +586,7 @@ fn restore_reports_manual_tool_and_workspace_steps() {
     let path = pc.root.join("notes.code-workspace");
     fs::write(&path, "{\"folders\":[true]}").unwrap();
     let cfg = pc.config_text();
-    let report: Value =
-        serde_json::from_str(&pc.run(&["doctor", "--fix", "--apply", "--json"], 1)).unwrap();
+    let report: Value = serde_json::from_str(&pc.run(&["doctor", "--fix", "--json"], 1)).unwrap();
     for id in [
         "workspace.file",
         "workspace.editor",

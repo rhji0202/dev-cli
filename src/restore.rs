@@ -32,7 +32,7 @@ impl Action {
     }
 }
 
-fn ensure_root(catalog: &Catalog, apply: bool) -> Result<(&'static str, String)> {
+pub fn ensure_root(catalog: &Catalog, apply: bool) -> Result<(&'static str, String)> {
     let path = &catalog.root;
     safe_fs::local_path(path)?;
     if safe_fs::inspect(path)?.is_some() {
@@ -74,7 +74,7 @@ fn restore_one(
     let Some(url) = &p.remote else {
         return Ok((
             "skipped",
-            "복제 정보 없음. 저장소가 있는 PC에서 dev doctor --fix --apply로 추가하거나 projects.toml의 remote에 HTTPS 주소를 지정하세요.".into(),
+            "복제 정보 없음. 저장소가 있는 PC에서 dev doctor --fix로 추가하거나 projects.toml의 remote에 HTTPS 주소를 지정하세요.".into(),
         ));
     };
     let config = catalog::config_dir()?;
@@ -185,7 +185,7 @@ pub fn clone_projects(name: Option<&str>, options: &RestoreOptions) -> Result<u8
         &Catalog::load()?,
         name,
         options.mirror_dir.as_deref(),
-        options.mode.apply,
+        !options.mode.dry_run,
         false,
     )?;
     for a in &actions {

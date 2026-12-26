@@ -18,23 +18,23 @@ dev open dm --dry-run
 
 ## 새 PC에서 저장소 복원하기
 
-1. 기존 PC에서 `dev doctor --fix`를 실행해 `복제 정보 추가`로 표시된 저장소를 확인하고 `dev doctor --fix --apply`로 저장합니다. 이전 버전에서 등록해 `remote`가 없는 저장소에 origin 주소를 채우며, 이미 있는 `remote`는 바꾸지 않습니다. 같은 명령이 없는 개발 루트를 만들고 누락된 저장소도 복제합니다.
+1. 기존 PC에서 `dev doctor --fix --dry-run`을 실행해 `복제 정보 추가`로 표시된 저장소를 확인하고 `dev doctor --fix`로 저장합니다. 이전 버전에서 등록해 `remote`가 없는 저장소에 origin 주소를 채우며, 이미 있는 `remote`는 바꾸지 않습니다. 같은 명령이 없는 개발 루트를 만들고 누락된 저장소도 복제합니다.
 2. 기존 PC의 `~/.config/dev/projects.toml`을 새 PC로 복사합니다. `remote`가 없는 항목은 복제를 건너뜁니다. 필요하면 `remote = "https://github.com/example/widget.git"`처럼 직접 적을 수 있습니다. 이전 버전의 `dev sync export`로 만든 파일도 그대로 쓸 수 있습니다.
-3. 새 PC에서 파일을 둔 폴더로 이동해 `dev bootstrap --from projects.toml`로 복제할 경로를 확인합니다. 처음 설정하는 장치의 기본 루트는 `~/dev`, 편집기는 `code`입니다.
-4. `dev bootstrap --from projects.toml --apply`로 목록을 병합하고 누락된 저장소를 복제합니다. `dev doctor`로 결과를 확인하세요. 이미 설정한 PC에 목록을 합칠 때도 같은 명령을 씁니다.
+3. 새 PC에서 파일을 둔 폴더로 이동해 `dev bootstrap --from projects.toml --dry-run`으로 복제할 경로를 확인합니다. 처음 설정하는 장치의 기본 루트는 `~/dev`, 편집기는 `code`입니다.
+4. `dev bootstrap --from projects.toml`로 목록을 병합하고 누락된 저장소를 복제합니다. `dev doctor`로 결과를 확인하세요. 이미 설정한 PC에 목록을 합칠 때도 같은 명령을 씁니다.
 
 내보낸 목록에는 저장소 주소와 상대 경로가 들어갑니다. 커밋하지 않은 변경, 푸시하지 않은 커밋, 장치별 설정은 별도로 옮기세요. 기존 경로와 충돌하면 경로를 확인한 뒤 다시 실행합니다.
 
-비공개 저장소는 이 PC의 Git 인증으로 복제합니다. `--apply`로 HTTPS 복제할 때 시스템·전역 Git 설정에서 `credential` 설정만 읽어 인증 도우미를 실행하며, 도우미가 로그인 창을 띄울 수 있습니다. 훅, 템플릿, URL 재작성, HTTP 리디렉션, 터미널 암호 입력은 사용하지 않습니다. 인증에 실패하면 안내된 `git ls-remote <주소>`로 로그인한 뒤 다시 실행하세요. `--mirror-dir`로 로컬 미러를 지정하면 인증 없이 복제합니다.
+비공개 저장소는 이 PC의 Git 인증으로 복제합니다. HTTPS로 복제할 때 시스템·전역 Git 설정에서 `credential` 설정만 읽어 인증 도우미를 실행하며, 도우미가 로그인 창을 띄울 수 있습니다. 훅, 템플릿, URL 재작성, HTTP 리디렉션, 터미널 암호 입력은 사용하지 않습니다. 인증에 실패하면 안내된 `git ls-remote <주소>`로 로그인한 뒤 다시 실행하세요. `--mirror-dir`로 로컬 미러를 지정하면 인증 없이 복제합니다.
 
-**등록 목록의 `remote`에 적힌 호스트로 그 호스트용 인증이 전송됩니다.** 다른 사람에게 받은 `projects.toml`은 `--apply` 전에 주소를 확인하세요.
+**등록 목록의 `remote`에 적힌 호스트로 그 호스트용 인증이 전송됩니다.** 다른 사람에게 받은 `projects.toml`은 먼저 `--dry-run`으로 주소를 확인하세요.
 
 ## 설정 백업과 복구
 
-`dev backup create`로 범위를 확인하고 `dev backup create --apply`로 로컬 스냅샷을 저장합니다. 스냅샷은 암호화되지 않으며 프로젝트 이름, 장치 경로와 저장소 주소를 포함합니다. 프로젝트 코드와 `env.toml`은 별도로 관리하세요.
+`dev backup create --dry-run`으로 범위를 확인하고 `dev backup create`로 로컬 스냅샷을 저장합니다. 스냅샷은 암호화되지 않으며 프로젝트 이름, 장치 경로와 저장소 주소를 포함합니다. 프로젝트 코드와 `env.toml`은 별도로 관리하세요.
 
-`dev backup list`에서 ID를 찾아 `dev backup restore <ID>`로 복원 계획을 확인합니다. `<ID>`는 실제 ID로 바꾸세요. `--apply`를 붙이면 누락된 설정 파일을 복원하며 기존 내용이 충돌하면 중단합니다. 설정 저장이 중단됐거나 카탈로그가 손상됐다면 `dev recover --help`에서 복구 옵션을 확인하세요.
+`dev backup list`에서 ID를 찾아 `dev backup restore <ID> --dry-run`으로 복원 계획을 확인합니다. `<ID>`는 실제 ID로 바꾸세요. `--dry-run`을 빼면 누락된 설정 파일을 복원하며 기존 내용이 충돌하면 중단합니다. 설정 저장이 중단됐거나 카탈로그가 손상됐다면 `dev recover --help`에서 복구 옵션을 확인하세요.
 
 ## 디스크 사용량과 정리
 
-`dev disk`는 등록한 프로젝트를 크기순으로 보여 줍니다. `dev clean demo`로 정리할 파일과 선정 이유를 먼저 확인하세요. 서버·빌드·편집기를 멈춘 뒤 `dev clean demo --apply`를 실행하면 확인된 산출물을 프로젝트 안의 `.dev-clean-recovery-*` 폴더로 옮깁니다. **디스크 공간은 복구 폴더를 직접 비울 때 확보됩니다.** 빌드와 실행을 먼저 확인하세요. 되돌리려면 원래 경로가 비어 있는지 확인하고 파일을 옮기세요.
+`dev disk`는 등록한 프로젝트를 크기순으로 보여 줍니다. `dev clean demo --dry-run`으로 정리할 파일과 선정 이유를 먼저 확인하세요. 서버·빌드·편집기를 멈춘 뒤 `dev clean demo`를 실행하면 확인된 산출물을 프로젝트 안의 `.dev-clean-recovery-*` 폴더로 옮깁니다. 모든 프로젝트를 정리하려면 이름 대신 `--all`을 지정합니다. **디스크 공간은 복구 폴더를 직접 비울 때 확보됩니다.** 빌드와 실행을 먼저 확인하세요. 되돌리려면 원래 경로가 비어 있는지 확인하고 파일을 옮기세요.
